@@ -89,13 +89,31 @@ max_rate_hz = 150.0
 
 # Food -> sugar-sensing gustatory receptor neurons.
 # NOTE: "sugar GRN" is not a FlyWire annotation string. Shiu et al. identified
-# this population by clustering GRN connectivity, so against the real connectome
-# you must supply root IDs (see docs/data.md) -- the cell_types entry below only
-# matches the synthetic brain.
+# this population by clustering GRN connectivity, so the real connectome needs
+# root IDs; the cell_types entry only matches the synthetic brain.
+#
+# The IDs are the labellar sugar GRNs of Shiu et al. 2024 (philshiu/
+# Drosophila_brain_model, figures.ipynb), carried from release 630 to 783. Two
+# had changed and were remapped by connectivity overlap (>0.8 of both input and
+# output synapses):
+#   720575940620900446 -> 720575940639259967
+#   720575940627961104 -> 720575940630882039
+# Sides follow the 783 annotation table (Schlegel et al. 2024), which puts the
+# list Shiu et al. call "right hemisphere" on side = "left", and the other way
+# round; the side filter below would otherwise drop every one of them. 783 annotations label a few of these LB3d (high salt) or LB4b rather than
+# LB3c (sugar); they are kept as published because that is the set the model was
+# validated with. cell_types = ["LB3c"] selects the annotated sugar GRNs instead.
 [[injection.groups]]
 name = "sugar_left"
 cell_types = ["GRN_sugar"]
-root_ids = []
+root_ids = [
+  720575940624963786, 720575940630233916, 720575940637568838, 720575940638202345,
+  720575940617000768, 720575940630797113, 720575940632889389, 720575940621754367,
+  720575940621502051, 720575940640649691, 720575940639332736, 720575940616885538,
+  720575940639198653, 720575940639259967, 720575940617937543, 720575940632425919,
+  720575940633143833, 720575940612670570, 720575940628853239, 720575940629176663,
+  720575940611875570,
+]
 side = "left"
 driver = "food_left"
 max_rate_hz = 150.0
@@ -103,7 +121,11 @@ max_rate_hz = 150.0
 [[injection.groups]]
 name = "sugar_right"
 cell_types = ["GRN_sugar"]
-root_ids = []
+root_ids = [
+  720575940620589838, 720575940631147148, 720575940608305161, 720575940629388135,
+  720575940630968335, 720575940606801282, 720575940617398502, 720575940616167218,
+  720575940620296641, 720575940630882039,
+]
 side = "right"
 driver = "food_right"
 max_rate_hz = 150.0
