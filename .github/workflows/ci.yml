@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install ruff==0.17.7 mypy
+      - name: ruff check
+        run: ruff check . --output-format github
+      - name: ruff format
+        run: ruff format --check .
+      - name: install for type checking
+        run: pip install -e ".[dev]"
+      - name: mypy
+        run: mypy
+
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.10 is the floor, 3.13 the current release; Windows because that is
+        # where the robot actually gets driven from.
+        include:
+          - { os: ubuntu-latest, python: "3.10" }
+          - { os: ubuntu-latest, python: "3.12" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.12" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: install (CPU torch only — no CUDA wheels in CI)
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev]"
+      - name: tests
+        run: pytest -q --durations=10
+      - name: the demo loop actually runs
+        run: |
+          flybrain demo --synthetic --frames 30 --no-viz \
+            -s connectome.synthetic.n_neurons=2048 \
+            -s runtime.max_brain_ms_per_frame=2.0 \
+            -s robot.link=null
+        shell: bash
+      - name: configured populations all resolve
+        run: flybrain inspect --synthetic
