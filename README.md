@@ -61,6 +61,26 @@ flybrain inspect                  # check every configured population matched ne
 flybrain run
 ```
 
+### Windows: double-click `FlyBrain.exe`
+
+Once the `.venv` above is set up, build a launcher into the repo folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build_launcher.ps1
+```
+
+Double-clicking `FlyBrain.exe` then runs `flybrain run` (webcam and brain
+window) from the repo folder, whatever folder Windows starts it in. Press `q`
+or Esc in the brain window, or Ctrl+C in the console, to stop; the console stays
+open afterwards so the run summary can be read. Arguments go straight through:
+`FlyBrain.exe demo --window` runs the demo.
+
+It is a 70 KB launcher for this repo's `.venv`, not a frozen copy of the app:
+code changes and a rebuilt connectome are picked up without rebuilding it, and
+it does not carry the 3 GB of CUDA PyTorch. The build uses the C# compiler that
+ships with Windows, so it needs no SDK. The exe is gitignored; rebuild it after
+a fresh clone.
+
 ## Commands
 
 | Command | What it does |

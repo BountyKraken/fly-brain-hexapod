@@ -31,3 +31,7 @@ bench_*.json
 .idea/
 .DS_Store
 Thumbs.db
+
+# Windows launcher (built by tools/build_launcher.ps1)
+/FlyBrain.exe
+tools/launcher/*.preview.png
