@@ -178,7 +178,11 @@ escape_step_hz = 3.2
 enabled = true
 width = 900
 height = 700
-projection = "xz"            # the camera never rotates; pick the plane here
+projection = "xy"            # frontal view; the camera never rotates
+style = "anatomical"         # grey at rest, green = food path, red = threat path
+rest_level = 0.4
+glow = 0.9
+pathway_hops = 2
 dot_size = 1
 highlight_dot_size = 3
 trail = 0.78
