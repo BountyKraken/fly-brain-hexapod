@@ -215,6 +215,49 @@ def test_threat_suppresses_foraging(small_config):
     assert levels["forward"] < 0.2
 
 
+def _self_sustaining(rt: BrainRuntime) -> None:
+    """Fake the runaway: push every neuron over threshold with no input at all."""
+    rt.net.v.fill_(rt.cfg.lif.v_threshold_mv + 5.0)
+
+
+def test_idle_reset_returns_a_self_firing_brain_to_rest(small_config):
+    small_config.runtime.idle_reset_ms = 10.0  # two 5 ms frames
+    with _runtime(small_config, Percept()) as rt:
+        rt.step(dt=1 / 30)
+        rt.step(dt=1 / 30)  # 10 ms with nothing driven
+        _self_sustaining(rt)
+        report = rt.step(dt=1 / 30)
+        assert report.spikes > 0
+        assert report.brain_reset
+        assert rt.resets == 1
+        assert float(rt.net.v.max()) == pytest.approx(small_config.lif.v_rest_mv)
+        assert rt.net.brain_time_ms == pytest.approx(15.0)  # the clock survives the reset
+        assert not rt.step(dt=1 / 30).brain_reset  # at rest now: nothing to reset
+
+
+def test_idle_reset_leaves_a_driven_brain_alone(small_config):
+    small_config.runtime.idle_reset_ms = 10.0
+    with _runtime(small_config, Percept(threat=1.0, loom=1.0)) as rt:
+        for _ in range(3):
+            rt.step(dt=1 / 30)
+        _self_sustaining(rt)
+        assert not rt.step(dt=1 / 30).brain_reset
+        assert rt.resets == 0
+
+
+def test_idle_reset_waits_for_the_window_and_can_be_disabled(small_config):
+    small_config.runtime.idle_reset_ms = 50.0
+    with _runtime(small_config, Percept()) as rt:
+        _self_sustaining(rt)
+        assert not rt.step(dt=1 / 30).brain_reset  # only 5 ms without input so far
+    small_config.runtime.idle_reset_ms = 0.0
+    with _runtime(small_config, Percept()) as rt:
+        for _ in range(20):
+            _self_sustaining(rt)
+            assert not rt.step(dt=1 / 30).brain_reset
+        assert rt.resets == 0
+
+
 def test_frame_report_carries_timings(small_config):
     with _runtime(small_config, Percept()) as rt:
         report = rt.step(dt=1 / 30)

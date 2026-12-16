@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import numpy as np
@@ -157,6 +158,50 @@ def test_reset_state_returns_to_rest(small_brain):
     assert float(net.g.abs().max()) == 0.0
     assert float(net.v.min()) == pytest.approx(cfg.v_rest_mv)
     assert net.brain_time_ms == 0.0
+
+
+def _per_step(cfg: LIFConfig, n: int) -> LIFConfig:
+    """Same config, forced onto the one-step-at-a-time path (a cap that never bites)."""
+    return dataclasses.replace(cfg, max_active_per_step=n + 1)
+
+
+@pytest.mark.parametrize("chunks", [[400], [1, 7, 18, 19, 25, 100, 230], [3] * 50])
+def test_block_stepping_matches_per_step_exactly(small_brain, chunks):
+    """Blocks route a whole delay's worth of spikes at once; the result must not move.
+
+    Odd chunk sizes walk the ring cursor through every wrap-around case.
+    """
+    results = []
+    for cfg in (_per_step(LIFConfig(), small_brain.n_neurons), LIFConfig()):
+        net = LIFNetwork(small_brain, cfg, device="cpu", seed=13)
+        drive = np.arange(24, dtype=np.int64)
+        net.set_drive(drive, np.full(drive.size, 180.0, dtype=np.float32))
+        spikes = [net.run(k).spikes for k in chunks]
+        results.append((spikes, net.spike_count.clone(), net.v.clone(), net.g.clone()))
+    (s_ref, c_ref, v_ref, g_ref), (s_blk, c_blk, v_blk, g_blk) = results
+    assert sum(s_ref) > 0
+    assert s_blk == s_ref
+    assert torch.equal(c_blk, c_ref)
+    torch.testing.assert_close(v_blk, v_ref, rtol=1e-5, atol=1e-4)
+    torch.testing.assert_close(g_blk, g_ref, rtol=1e-5, atol=1e-4)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+def test_cuda_graph_replay_matches_eager(small_brain):  # pragma: no cover - needs a GPU
+    results = []
+    for graphs in (False, True):
+        net = LIFNetwork(small_brain, LIFConfig(cuda_graphs=graphs), device="cuda", seed=3)
+        drive = np.arange(24, dtype=np.int64)
+        net.set_drive(drive, np.full(drive.size, 180.0, dtype=np.float32))
+        spikes = [net.run(k).spikes for k in (100, 100, 37, 100)]
+        # A new drive must drop the captured graphs, not replay stale ones.
+        net.set_drive(drive[:8], np.full(8, 300.0, dtype=np.float32))
+        spikes.append(net.run(100).spikes)
+        results.append((spikes, net.spike_count.cpu(), bool(net._graphs)))
+    (s_eager, c_eager, _), (s_graph, c_graph, captured) = results
+    assert captured
+    assert s_graph == s_eager
+    assert torch.equal(c_graph, c_eager)
 
 
 def test_max_active_per_step_clips_runaway(small_brain):

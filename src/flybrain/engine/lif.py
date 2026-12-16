@@ -21,12 +21,20 @@ Implementation notes that matter on a 6 GB laptop GPU:
   ~99.9% zeros.
 * **Axonal delay is a ring buffer of spike masks**, 18 steps deep at the default
   1.8 ms / 0.1 ms, costing 18 bits per neuron.
-* State updates are in-place. The only per-step allocations are the gathered
-  edge slices, whose size tracks the spike count.
+* **Steps run in blocks as long as the delay.** A spike reaches its targets 18
+  steps after it fires, so everything delivered during the next 18 steps is
+  already in the ring. Each block routes all of it in one gather, then runs its
+  integration steps with no host round trip. On CUDA those steps are replayed
+  as one captured graph: a step is ~20 kernels on 139k floats, each a few
+  microseconds of GPU work, so launching them one by one was the real cost.
+* State updates are in-place. The only per-block allocations are a copy of the
+  ring slots the block drains (steps x n bools) and the gathered edge slices,
+  whose size tracks the spike count.
 """
 
 from __future__ import annotations
 
+import contextlib
 import math
 import warnings
 from dataclasses import dataclass, field
@@ -141,6 +149,18 @@ class LIFNetwork:
         self._transpose: _Transpose | None = None
         self.brain_time_ms = 0.0
 
+        # -- block stepping ----------------------------------------------------------------
+        # Synaptic input delivered on each step of the current block, and the spikes
+        # each step produced; both are written in place so a captured graph can
+        # replay against the same storage.
+        d = self.delay_steps
+        self._block_input = torch.zeros((d, self.n), dtype=torch.float32, device=dev)
+        self._block_spikes = torch.zeros((d, self.n), dtype=torch.bool, device=dev)
+        # Ring slot for "cursor + k", for any cursor and k < delay, without a modulo.
+        self._slot_of = torch.arange(2 * d, dtype=torch.int64, device=dev) % d
+        self._graphs: dict[int, torch.cuda.CUDAGraph] = {}
+        self._use_graphs = dev.type == "cuda" and self.p.cuda_graphs
+
     # -- introspection -------------------------------------------------------------------
 
     @property
@@ -154,7 +174,15 @@ class LIFNetwork:
         )
         state = sum(
             t.element_size() * t.numel()
-            for t in (self.v, self.g, self.refractory, self.spike_count, self._target)
+            for t in (
+                self.v,
+                self.g,
+                self.refractory,
+                self.spike_count,
+                self._target,
+                self._block_input,
+                self._block_spikes,
+            )
         )
         ring = self.delay_ring.element_size() * self.delay_ring.numel()
         return {
@@ -174,7 +202,11 @@ class LIFNetwork:
         rate = torch.as_tensor(rate_hz, dtype=torch.float32, device=self.device)
         if idx.shape != rate.shape:
             raise ValueError("drive index and rate must have the same shape")
-        self._drive = _Drive(index=idx.contiguous(), rate_hz=rate.contiguous())
+        # Private copies: update_drive_rates writes into this storage in place, and a
+        # captured graph reads it, so it must not alias a tensor the caller owns.
+        self._drive = _Drive(index=idx.clone().contiguous(), rate_hz=rate.clone().contiguous())
+        # Captured graphs read the old drive tensors; drop them.
+        self._graphs.clear()
 
     def update_drive_rates(self, rate_hz: np.ndarray | torch.Tensor) -> None:
         """Update the rates in place, keeping the same neuron index."""
@@ -209,10 +241,18 @@ class LIFNetwork:
         before = int(self._spike_total)
         routed = 0
         clipped = 0
-        for _ in range(substeps):
-            r, c = self._step()
-            routed += r
-            clipped += c
+        if self.p.router == "spmv" or self.p.max_active_per_step:
+            # Reference router and per-step clipping keep the one-step-at-a-time path.
+            for _ in range(substeps):
+                r, c = self._step()
+                routed += r
+                clipped += c
+        else:
+            done = 0
+            while done < substeps:
+                steps = min(self.delay_steps, substeps - done)
+                routed += self._run_block(steps)
+                done += steps
         stats = StepStats(
             substeps=substeps,
             spikes=int(self._spike_total) - before,
@@ -269,6 +309,128 @@ class LIFNetwork:
         self._ring_cursor = (self._ring_cursor + 1) % self.delay_steps
         return routed, clipped
 
+    # -- block stepping -----------------------------------------------------------------------
+
+    def _run_block(self, steps: int) -> int:
+        """Advance ``steps`` (at most one delay) steps; same result as ``_step`` x steps.
+
+        Step k of the block drains ring slot ``cursor + k`` and refills it with its
+        own spikes. Because ``steps <= delay``, no step in the block reads a slot
+        another step of the block wrote, so all the input the block will receive
+        can be routed up front, and the steps themselves need no host round trip.
+        """
+        routed = self._route_block(steps)
+
+        graph = self._graphs.get(steps)
+        if graph is not None:
+            graph.replay()
+        else:
+            # The first block of each length runs eagerly, which also warms up the
+            # kernels; later blocks of that length replay a captured graph.
+            self._integrate_block(steps)
+            if self._use_graphs:
+                self._capture(steps)
+
+        c0 = self._ring_cursor
+        first = min(steps, self.delay_steps - c0)
+        self.delay_ring[c0 : c0 + first].copy_(self._block_spikes[:first])
+        if steps > first:
+            self.delay_ring[: steps - first].copy_(self._block_spikes[first:steps])
+        self._ring_cursor = (c0 + steps) % self.delay_steps
+        self._spike_total.add_(self._block_spikes[:steps].sum())
+        return routed
+
+    def _route_block(self, steps: int) -> int:
+        """Fill ``_block_input[k]`` with the synaptic input step k will receive.
+
+        The gather router for a whole block at once: one gather over every spike
+        waiting in the slots this block drains, scattered into a (steps, n) buffer
+        instead of into g. Two host syncs per block rather than two per step.
+        """
+        block_input = self._block_input[:steps]
+        block_input.zero_()
+        slots = self._slot_of[self._ring_cursor : self._ring_cursor + steps]
+        pending = torch.nonzero(self.delay_ring.index_select(0, slots), as_tuple=False)
+        if pending.numel() == 0:
+            return 0
+        step_of, active = pending[:, 0], pending[:, 1]
+        starts = self.indptr.index_select(0, active)
+        counts = self.row_len.index_select(0, active)
+        total = int(counts.sum())
+        if total == 0:
+            return 0
+        if total > self._arange.numel():
+            self._arange = torch.arange(total * 2, dtype=torch.int64, device=self.device)
+        offsets = torch.cumsum(counts, dim=0).sub_(counts)
+        flat = torch.repeat_interleave(starts, counts, output_size=total)
+        flat += self._arange[:total] - torch.repeat_interleave(offsets, counts, output_size=total)
+
+        targets = self.indices.index_select(0, flat).to(torch.int64)
+        values = self.weights.index_select(0, flat).to(torch.float32)
+        targets += torch.repeat_interleave(step_of, counts, output_size=total) * self.n
+        block_input.view(-1).index_add_(0, targets, values)
+        return total
+
+    def _integrate_block(self, steps: int) -> None:
+        """Steps 2-4 of ``_step`` for each step of the block. Graph-capturable.
+
+        Reads ``_block_input`` and the drive, writes ``_block_spikes``; touches only
+        persistent tensors, in place, with no host syncs and no Python branching on
+        tensor values, so it can be captured once and replayed.
+        """
+        p = self.p
+        drive = self._drive
+        driven = drive.index.numel() > 0
+        for k in range(steps):
+            # 1. Spikes that left their somata `delay` ago (routed by _route_block).
+            self.g.add_(self._block_input[k])
+
+            # 2. Poisson drive, straight into the conductance term.
+            if driven:
+                events = torch.poisson(drive.rate_hz * self.dt_s, generator=self.generator)
+                self.g.index_add_(0, drive.index, events * self.poisson_weight)
+
+            # 3. Integrate: g relaxes to 0, v relaxes toward v_rest + g.
+            self.g.mul_(self.g_decay)
+            torch.add(self.g, p.v_rest_mv, out=self._target)
+            self.v.sub_(self._target).mul_(self.v_decay).add_(self._target)
+
+            # 4. Threshold, honouring the refractory counter (same rule as _step).
+            spikes = self._block_spikes[k]
+            if self.refractory_steps:
+                self.refractory.sub_((self.refractory > 0).to(torch.int16))
+                torch.gt(self.v, p.v_threshold_mv, out=spikes)
+                spikes.logical_and_(self.refractory <= 0)
+                self.refractory.masked_fill_(spikes, self.refractory_steps)
+            else:
+                torch.gt(self.v, p.v_threshold_mv, out=spikes)
+            self.v.masked_fill_(spikes, p.v_reset_mv)
+            self.g.masked_fill_(spikes, 0.0)
+            self.spike_count.add_(spikes)
+
+    def _capture(self, steps: int) -> None:
+        """Capture ``_integrate_block(steps)`` as a CUDA graph, or give up on graphs."""
+        graph = torch.cuda.CUDAGraph()
+        try:
+            with torch.cuda.graph(graph):
+                self._integrate_block(steps)
+        except RuntimeError as exc:  # pragma: no cover - depends on driver / torch build
+            # A capture the driver invalidated leaves that error pending, and the
+            # next kernel launch would raise it. synchronize() does not clear it;
+            # one throwaway launch does.
+            with contextlib.suppress(RuntimeError):
+                torch.zeros(1, device=self.device).add_(1)
+            warnings.warn(
+                f"CUDA graph capture failed ({exc}); running eagerly. Set "
+                "lif.cuda_graphs = false to silence this.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            self._use_graphs = False
+            self._graphs.clear()
+            return
+        self._graphs[steps] = graph
+
     # -- synaptic routing ---------------------------------------------------------------------
 
     def _route(self, active: torch.Tensor) -> int:
@@ -291,8 +453,8 @@ class LIFNetwork:
         if total > self._arange.numel():
             self._arange = torch.arange(total * 2, dtype=torch.int64, device=self.device)
         offsets = torch.cumsum(counts, dim=0).sub_(counts)
-        flat = torch.repeat_interleave(starts, counts)
-        flat += self._arange[:total] - torch.repeat_interleave(offsets, counts)
+        flat = torch.repeat_interleave(starts, counts, output_size=total)
+        flat += self._arange[:total] - torch.repeat_interleave(offsets, counts, output_size=total)
 
         # index_add_ takes an int32 index, so the targets never need widening.
         targets = self.indices.index_select(0, flat)

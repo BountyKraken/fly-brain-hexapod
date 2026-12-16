@@ -49,8 +49,8 @@
 
 **The brain is the budget.** A 6 GB laptop GPU has to hold the graph, the state,
 OpenCV's buffers and the visualiser's canvas at once, so the graph is packed to
-fp16 weights and int32 indices (~300 MB for 50M synapses) and nothing else is
-allowed to allocate per step.
+fp16 weights and int32 indices (25 MB for the 3.7M neuron pairs of release 783)
+and the only per-block allocations track the spike count.
 
 **The camera must never block the brain.** Vision runs on its own thread with a
 one-slot mailbox. A slow brain frame drops camera frames rather than queueing

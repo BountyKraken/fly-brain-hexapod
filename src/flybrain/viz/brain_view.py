@@ -198,6 +198,8 @@ class BrainView:
         self._colour = np.zeros((h * w, 3), dtype=np.float32)
         self._previous = np.zeros((h, w, 3), dtype=np.uint8)
         self._canvas = np.zeros((h, w, 3), dtype=np.uint8)
+        #: Full-frame background colour, the floor every pixel is raised to.
+        self._floor: np.ndarray | None = None
         self._offsets = self._dot_offsets(w)
 
         # -- anatomical style: grey until used, tint by pathway ------------------------
@@ -226,6 +228,22 @@ class BrainView:
             )
             self._backdrop = self._make_backdrop(h, w)
             self._glow_rows = {lab: np.flatnonzero(labels == lab) for lab in (THREAT, FOOD)}
+            # A resting neuron's colour never changes, so the whole resting brain
+            # (plus the backdrop) is summed once here. Each frame then copies it and
+            # adds only the neurons that fired, (tint - rest) x brightness, which
+            # is the same colour as rest x (1 - b) + tint x b with far less work.
+            rest = self._rest * float(self.cfg.rest_level)
+            self._delta = (self._tint - rest).astype(np.float32)
+            all_idx = np.concatenate([self.pixel_index, self._halo_index])
+            resting = np.zeros((h * w, 3), dtype=np.float32)
+            for c in range(3):
+                resting[:, c] = np.bincount(
+                    all_idx, weights=np.full(all_idx.size, rest[c]), minlength=h * w
+                )
+            image = resting.reshape(h, w, 3)
+            if self._backdrop is not None:
+                image += self._backdrop
+            self._resting_image = image
 
     # -- setup helpers ---------------------------------------------------------------
 
@@ -327,12 +345,18 @@ class BrainView:
         trail = float(np.clip(self.cfg.trail, 0.0, 0.98))
         if cv2 is not None:
             # Saturating uint8 scale in one pass; the float64 round trip below
-            # costs several milliseconds a frame at 900x700.
+            # costs several milliseconds a frame at 900x700. cv2.max is the same
+            # per-channel maximum as np.maximum, a few times faster on uint8.
             decayed = cv2.convertScaleAbs(self._previous, alpha=trail)
+            cv2.max(frame, decayed, dst=frame)
+            if self._floor is None or self._floor.shape != frame.shape:
+                self._floor = np.empty_like(frame)
+                self._floor[:] = np.array(self.palette.background, dtype=np.uint8)
+            cv2.max(frame, self._floor, dst=frame)
         else:
             decayed = (self._previous * trail).astype(np.uint8)
-        np.maximum(frame, decayed, out=frame)
-        np.maximum(frame, np.array(self.palette.background, dtype=np.uint8), out=frame)
+            np.maximum(frame, decayed, out=frame)
+            np.maximum(frame, np.array(self.palette.background, dtype=np.uint8), out=frame)
         self._previous = frame.copy()
         self._canvas = frame
         if cv2 is not None:
@@ -342,27 +366,26 @@ class BrainView:
     def _render_anatomical(self, bright: np.ndarray) -> np.ndarray:
         """Grey brain, active neurons tinted by pathway, glow under busy regions."""
         cfg = self.cfg
-        h, w = cfg.height, cfg.width
-        active = bright[:, None]
-        # Each neuron's colour, then summed per pixel: overlapping resting neurons
-        # build up the neuropil shading, active ones add their tint on top.
-        rest = self._rest * float(cfg.rest_level)
-        colours = rest * (1.0 - active) + self._tint * active
-        total = h * w
-        idx, src = self.pixel_index, colours
-        if self._halo_rows.size:
-            # Highlighted populations get the bigger dot: their extra pixels are
-            # appended so all of it is one bincount per channel.
-            idx = np.concatenate([idx, self._halo_index])
-            src = np.concatenate([src, colours[self._halo_rows]])
-        for c in range(3):
-            self._colour[:, c] = np.bincount(idx, weights=src[:, c], minlength=total)
-        img = self._colour.reshape(h, w, 3)
-        if self._backdrop is not None:
-            img += self._backdrop
+        # Each neuron's colour, summed per pixel: overlapping resting neurons build
+        # up the neuropil shading (precomputed), active ones add their tint on top.
+        img = self._resting_image.copy()
+        rows = np.flatnonzero(bright)
+        if rows.size:
+            idx = self.pixel_index[rows]
+            add = self._delta[rows] * bright[rows, None]
+            if self._halo_rows.size:
+                # Highlighted populations get the bigger dot: their extra pixels.
+                halo = np.flatnonzero(bright[self._halo_rows])
+                if halo.size:
+                    halo_rows = self._halo_rows[halo]
+                    idx = np.concatenate([idx, self._halo_index[halo]])
+                    add = np.concatenate([add, self._delta[halo_rows] * bright[halo_rows, None]])
+            np.add.at(img.reshape(-1, 3), idx, add)
 
         if cfg.glow > 0 and cv2 is not None:
-            img += self._glow(bright)
+            glow = self._glow(bright)
+            if glow is not None:
+                img += glow
         if cv2 is not None:
             return cv2.convertScaleAbs(img, alpha=255.0)
         np.clip(img, 0.0, 1.0, out=img)
@@ -386,14 +409,18 @@ class BrainView:
         grey = np.array(self.palette.rest, dtype=np.float32) / 255.0
         return (level[:, :, None] * grey * 0.22).astype(np.float32)
 
-    def _glow(self, bright: np.ndarray) -> np.ndarray:
-        """A soft halo per pathway, so an active region reads as a region."""
+    def _glow(self, bright: np.ndarray) -> np.ndarray | None:
+        """A soft halo per pathway, so an active region reads as a region.
+
+        ``None`` when no pathway neuron is active, which is most frames at rest.
+        """
         assert cv2 is not None
         cfg = self.cfg
         h, w = cfg.height, cfg.width
         cells = self._gh * self._gw
         out = np.zeros((self._gh, self._gw, 3), dtype=np.float32)
         sigma = max(1.0, 14.0 / self._gs)
+        lit = False
         for lab, colour in ((THREAT, self.palette.threat), (FOOD, self.palette.food)):
             rows = self._glow_rows[lab]
             if rows.size == 0:
@@ -408,6 +435,9 @@ class BrainView:
             # active neuropil glows harder but never blows out.
             heat = 1.0 - np.exp(-heat * 6.0)
             out += heat[:, :, None] * (np.array(colour, dtype=np.float32) / 255.0)
+            lit = True
+        if not lit:
+            return None
         out *= 0.45 * float(cfg.glow)
         return cv2.resize(out, (w, h), interpolation=cv2.INTER_LINEAR)
 

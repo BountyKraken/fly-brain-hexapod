@@ -29,14 +29,22 @@ see [limitations](#limitations).
 git clone https://github.com/BountyKraken/fly-brain-hexapod
 cd fly-brain-hexapod
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
+# NVIDIA GPU: install a CUDA build of torch first. Plain `pip install torch` on
+# Windows is CPU-only. cu132 needs a driver that supports CUDA 13.2+; older
+# drivers can use cu126.
+pip install torch --index-url https://download.pytorch.org/whl/cu132
 pip install -e ".[vision]"
 
 flybrain demo --frames 300 --window       # scripted percepts, no camera, no data needed
 ```
 
+Don't install `.[dev]` into the same environment you run the window from: it
+pulls in `opencv-python-headless`, which replaces the GUI build and leaves
+`cv2.imshow` without a window. For the tests, `pip install pytest` is enough.
+
 `demo` runs the whole pipeline against a synthetic connectome and a scripted
 scene (empty → food left → food right → threat → empty), so you can watch the
-behaviour switch before downloading 10 GB of anything.
+behaviour switch before downloading anything.
 
 With a camera:
 
@@ -74,11 +82,11 @@ flybrain run -s lif.dt_ms=0.2 -s runtime.max_brain_ms_per_frame=20 -s robot.link
 Full diagram and module map in [docs/architecture.md](docs/architecture.md).
 
 **Connectome → cache.** `flybrain build` streams the FlyWire connection table
-(22M rows), collapses the per-neuropil rows into neuron pairs, drops pairs below
+(5.3M rows in the Codex file), collapses the per-neuropil rows into neuron pairs, drops pairs below
 5 synapses, assigns each neuron a sign from its predicted transmitter (GABA and
 glutamate inhibitory, per Shiu et al.), and packs the result into
-presynaptic-major CSR with int32 indices and fp16 weights. 50M synapses come to
-about 300 MB, which is the point: it has to sit on a 6 GB laptop GPU next to
+presynaptic-major CSR with int32 indices and fp16 weights. The 3.7M neuron
+pairs that are left come to 25 MB, which is the point: it has to sit on a 6 GB laptop GPU next to
 OpenCV.
 
 **The engine.** Leaky integrate-and-fire with the published parameters
@@ -129,10 +137,26 @@ flybrain bench --frames 120 --json bench.json
 
 One frame simulates `runtime.max_brain_ms_per_frame` of brain time (default
 10 ms). True real time at 30 FPS would be 33.3 ms per frame, which the full
-connectome does not reach on a 3060 Laptop. If you need more, in order: raise
-`lif.dt_ms` to 0.2–0.5 (the integrator is unconditionally stable), lower the
-brain-time budget, cut `viz.max_points`, or rebuild the cache with a higher
-`--min-syn-count`.
+connectome does not reach on a 3060 Laptop.
+
+Measured on an RTX 3060 Laptop (6 GB), full FlyWire 783 connectome, scripted
+scene, brain view on:
+
+| `max_brain_ms_per_frame` | fps | brain sim / frame | draw / frame | real-time factor |
+|---|---|---|---|---|
+| 10 (default) | 32.5 | 16 ms | 13 ms | 0.33x |
+| 20 | 22.5 | 30 ms | 13 ms | 0.46x |
+| 33.3 | 15.5 | 48 ms | 14 ms | 0.53x |
+
+The whole card sat at 1.1 of 6 GB in use with the desktop running; the brain
+itself is under 100 MB. Most of the speed comes from running the brain in
+blocks as long as the synaptic delay and replaying each block as a CUDA graph
+(`lif.cuda_graphs`); without that, launching ~20 tiny kernels per 0.1 ms step
+held the same machine to 6 fps and 0.06x.
+
+If you need more, in order: raise `lif.dt_ms` to 0.2–0.5 (the integrator is
+unconditionally stable), lower the brain-time budget, cut `viz.max_points`, or
+rebuild the cache with a higher `--min-syn-count`.
 
 ## Configuration
 
@@ -160,17 +184,27 @@ Stated plainly, because this is the kind of project that invites overclaiming:
 
 * **It is not a fly.** It is a wiring diagram with a point-neuron model on top,
   driven by a webcam. No learning, no neuromodulation, no internal state beyond
-  membrane voltage and conductance, no background activity — with no sensory
-  input the network is completely silent, which no real brain is.
+  membrane voltage and conductance, no background activity — from rest, with no
+  sensory input the network is completely silent, which no real brain is.
+* **The full brain can lock itself on.** After a run of food and threat input
+  the FlyWire network can fall into self-sustaining firing (Kenyon cells and
+  antennal lobe local neurons, about 4 Hz across the whole brain) that silences
+  the giant fibre. `runtime.idle_reset_ms` puts the brain back to rest once
+  nothing has been driven for 300 ms of brain time and it is still firing;
+  escape works again straight after. It does not catch the state while a
+  threat stays in view the whole time.
+* **Food barely reaches the walking neurons.** On the real connectome the sugar
+  GRNs drive feeding motor neurons, as in Shiu et al., but DNp09 and DNa02 only
+  get a few Hz, so FORAGE triggers rarely. Threat → DNp01 → ESCAPE is strong.
 * **The legs are not modelled.** A fly's legs are run by the ventral nerve cord,
   which is not in this connectome. Descending rates are turned into a tripod gait
   by about fifty lines of Python.
 * **"Green means food" is made up.** A fly has no colour-driven foraging pathway
   of this kind. It is in here because a webcam can find green blobs on a CPU
   while the brain eats the GPU.
-* **Sugar GRNs need manual root IDs.** "Sugar GRN" is not a FlyWire annotation;
-  Shiu et al. derived that population by clustering. See
-  [docs/data.md](docs/data.md).
+* **Sugar GRNs are a hand-carried list.** "Sugar GRN" is not a FlyWire
+  annotation; Shiu et al. derived that population by clustering. The config
+  carries their 31 IDs, moved to release 783. See [docs/data.md](docs/data.md).
 * **Two model details are unverified** against the primary methods — the Poisson
   input weight and the refractory handling of driven neurons. Both are flagged
   in [docs/model.md](docs/model.md) rather than quietly presented as published.
@@ -182,8 +216,8 @@ Stated plainly, because this is the kind of project that invites overclaiming:
 ## Development
 
 ```bash
-pip install -e ".[dev]"
-pytest                 # 87 tests, CPU only, no data required
+pip install -e ".[dev]"   # in its own venv: .[dev] swaps in headless OpenCV
+pytest                 # 97 tests, CPU only (one more runs on CUDA), no data required
 ruff check . && ruff format --check .
 mypy
 ```

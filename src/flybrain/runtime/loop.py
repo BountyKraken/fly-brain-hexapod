@@ -51,6 +51,8 @@ class FrameReport:
     draw_ms: float = 0.0
     camera_fps: float = 0.0
     rates_hz: dict[str, float] = field(default_factory=dict)
+    #: True when the idle reset put the brain back to rest at the end of this frame.
+    brain_reset: bool = False
 
 
 class BrainRuntime:
@@ -97,6 +99,10 @@ class BrainRuntime:
         self.history: list[FrameReport] = []
         self._fps_ema = 0.0
         self._t_start = 0.0
+        #: Brain time since any sensory group was last driven, and how many idle
+        #: resets have fired (see RuntimeConfig.idle_reset_ms).
+        self._undriven_ms = 0.0
+        self.resets = 0
 
     # -- wiring helpers ------------------------------------------------------------
 
@@ -211,8 +217,36 @@ class BrainRuntime:
             camera_fps=percept.camera_fps,
             rates_hz=dict(command.rates_hz),
         )
+        report.brain_reset = self._idle_reset(stats)
         self.last_report = report
         return report
+
+    def _idle_reset(self, stats) -> bool:
+        """Put the brain back to rest if it keeps firing with nothing driving it.
+
+        Runs after the frame is decoded and drawn, so what this frame did is still
+        what gets shown; the next frame starts from rest.
+        """
+        rt = self.cfg.runtime
+        if any(b.last_rate_hz > 0.0 and b.selection.size for b in self.injection.bindings):
+            self._undriven_ms = 0.0
+            return False
+        self._undriven_ms += stats.brain_ms
+        if rt.idle_reset_ms <= 0 or self._undriven_ms < rt.idle_reset_ms or stats.brain_ms <= 0:
+            return False
+        mean_hz = stats.spikes / max(self.net.n, 1) / (stats.brain_ms / 1000.0)
+        if mean_hz <= rt.idle_reset_hz:
+            return False
+        clock = self.net.brain_time_ms
+        self.net.reset_state()
+        self.net.brain_time_ms = clock  # brain time keeps running across a reset
+        self.resets += 1
+        self.log(
+            f"frame {self.frame}: brain still firing at {mean_hz:.2f} Hz/neuron "
+            f"{self._undriven_ms:.0f} ms after the last input; reset to rest "
+            f"(reset #{self.resets})"
+        )
+        return True
 
     def _hud(self, stats, sim_ms: float) -> dict[str, str]:
         return {
@@ -223,6 +257,7 @@ class BrainRuntime:
             "spikes": f"{stats.spikes} ({stats.mean_rate_hz / max(self.net.n, 1):.2f} Hz/neuron)",
             "synapses": f"{stats.routed_edges:,} routed",
             "device": str(self.device),
+            **({"resets": str(self.resets)} if self.resets else {}),
         }
 
     # -- the loop ----------------------------------------------------------------------------
@@ -297,7 +332,16 @@ class BrainRuntime:
         )
         peak = ""
         if self.device.type == "cuda":  # pragma: no cover - needs a GPU
-            peak = f"\n  peak VRAM       : {torch.cuda.max_memory_allocated() / 1e6:.0f} MB"
+            # torch's own peak, then the whole card (every process, the CUDA
+            # context and the display included), which is what the 6 GB ceiling
+            # on a laptop actually applies to.
+            free, total = torch.cuda.mem_get_info(self.device)
+            peak = (
+                f"\n  peak VRAM       : {torch.cuda.max_memory_allocated() / 1e6:.0f} MB "
+                f"allocated, {torch.cuda.max_memory_reserved() / 1e6:.0f} MB reserved by torch"
+                f"\n  card memory     : {(total - free) / 2**30:.2f} of "
+                f"{total / 2**30:.2f} GiB in use (all processes)"
+            )
         return (
             f"frames            : {len(reports)}\n"
             f"  wall / frame    : {wall.mean():.1f} ms (p95 {np.percentile(wall, 95):.1f})\n"
@@ -307,5 +351,6 @@ class BrainRuntime:
             f"  real-time factor: {rtf.mean():.2f}x "
             f"({self.cfg.runtime.max_brain_ms_per_frame:.0f} ms brain per frame)\n"
             f"  spikes / frame  : {spikes.mean():.0f}\n"
-            f"  behaviour       : {mode_text}{peak}"
+            f"  behaviour       : {mode_text}\n"
+            f"  idle resets     : {sum(r.brain_reset for r in reports)}{peak}"
         )
