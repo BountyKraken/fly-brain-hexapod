@@ -169,12 +169,19 @@ class VisionWorker(PerceptSource):
         self.cfg = cfg or VisionConfig()
         self._lock = threading.Lock()
         self._percept = Percept()
+        #: The capture thread and the stop signal that belongs to it. Each thread
+        #: gets its own event and its own VideoCapture, so a thread that is slow to
+        #: notice a stop (stuck in read()) can never pick up the next camera.
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        #: Whether start() has been called without a stop(): the camera should be
+        #: running, even if a switch has just left it without a thread.
+        self._running = False
         self.error: str | None = None
         self._frames = 0
         self._fps = 0.0
         self._capture = None
+        self._api = 0
         #: Every camera found (Windows only; empty elsewhere) and the one in use.
         self.cameras: list[CameraInfo] = []
         self.camera: CameraInfo | None = None
@@ -211,9 +218,18 @@ class VisionWorker(PerceptSource):
             if not auto:
                 ranked = ranked[:1] if _matches(ranked[:1], self.cfg) else []
             attempts = [(c, cv.CAP_MSMF) for c in ranked]
+            if auto:
+                # Last resort: OpenCV's own backend order (DirectShow, if Media
+                # Foundation would not open anything).
+                attempts += [(CameraInfo(i, f"camera {i}"), cv.CAP_ANY) for i in range(4)]
+        elif self.cfg.camera_name:
+            raise RuntimeError(
+                f"vision.camera_name={self.cfg.camera_name!r} needs the Windows camera "
+                "list, which is not available here; set vision.camera_index instead"
+            )
         else:
             indices = range(4) if auto else [max(self.cfg.camera_index, 0)]
-            attempts = [(CameraInfo(index=i, name=f"camera {i}"), cv.CAP_ANY) for i in indices]
+            attempts = [(CameraInfo(i, f"camera {i}"), cv.CAP_ANY) for i in indices]
         for info, api in attempts:
             if self._try_open(info, api):
                 return
@@ -248,54 +264,75 @@ class VisionWorker(PerceptSource):
             cap.release()
             return False
         self._capture = cap
+        self._api = api
         self.camera = info
         return True
 
-    def switch_camera(self) -> str | None:
-        """Move to the next camera that opens, in ranked order. Returns its label,
-        or ``None`` when there is no other camera (the current one stays on)."""
+    def switch_camera(self) -> str:
+        """Move to the next camera that opens, in ranked order, and say what
+        happened: the new camera's label, that there is no other camera (the
+        current one stays on), or that the camera was lost."""
         cv = require_cv2()
         cameras = choose(list_cameras())
         if len(cameras) < 2:
-            return None
-        current = self.camera.index if self.camera is not None else -1
+            return "no other camera to switch to"
+        previous, previous_api = self.camera, self._api
+        current = previous.index if previous is not None else -1
         start = next((i for i, c in enumerate(cameras) if c.index == current), -1)
-        running = self._thread is not None
-        if running:
-            self._stop.set()
-            assert self._thread is not None
-            self._thread.join(timeout=2.0)
-            self._thread = None
-        if self._capture is not None:
-            self._capture.release()
-            self._capture = None
+        self._halt()
+        self.camera = None
         self.cameras = cameras
         for step in range(1, len(cameras) + 1):
             if self._try_open(cameras[(start + step) % len(cameras)], cv.CAP_MSMF):
                 break
-        if self._capture is None:  # nothing opened, not even the old one
+        if self._capture is None and previous is not None:
+            # It may have been opened another way (the DirectShow last resort).
+            self._try_open(previous, previous_api)
+        if self._capture is None:
+            # Nothing at all: drop the last percept, or a threat seen just before
+            # would keep driving the brain with no camera behind it.
             self.camera = None
-            return None
-        if running:
-            self.start()
+            self.error = "camera lost"
+            self._publish(Percept())
+            return "camera lost: no camera would open (press c to try again)"
+        self.error = None
+        if self._running:
+            self._spawn()
         assert self.camera is not None
         return self.camera.label()
 
     def start(self) -> None:
         if self._capture is None:
             self.open()
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="flybrain-vision", daemon=True)
-        self._thread.start()
+        self._running = True
+        self._spawn()
+
+    def _spawn(self) -> None:
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=self._loop, args=(self._capture, stop), name="flybrain-vision", daemon=True
+        )
+        self._stop, self._thread = stop, thread
+        thread.start()
+
+    def _halt(self) -> None:
+        """Stop the capture thread and let go of its camera.
+
+        The thread releases its own camera as it exits, so a camera is never
+        released under a running read. A thread stuck in read() (a phone that
+        went to sleep) is not waited for past 2 s; it lets go when read() returns.
+        """
+        self._stop.set()
+        thread, cap = self._thread, self._capture
+        self._thread, self._capture = None, None
+        if thread is not None:
+            thread.join(timeout=2.0)
+        elif cap is not None:
+            cap.release()  # opened but never started
 
     def stop(self) -> None:
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
-            self._thread = None
-        if self._capture is not None:
-            self._capture.release()
-            self._capture = None
+        self._running = False
+        self._halt()
 
     def __enter__(self) -> VisionWorker:
         self.start()
@@ -314,7 +351,13 @@ class VisionWorker(PerceptSource):
         with self._lock:
             self._percept = percept
 
-    def _loop(self) -> None:
+    def _loop(self, cap, stop: threading.Event) -> None:
+        try:
+            self._capture_frames(cap, stop)
+        finally:
+            cap.release()
+
+    def _capture_frames(self, cap, stop: threading.Event) -> None:
         cv = require_cv2()
         person = PersonDetector(self.cfg.person)
         food = FoodDetector(self.cfg.food)
@@ -322,9 +365,10 @@ class VisionWorker(PerceptSource):
         t_fps = time.perf_counter()
         frames_at_mark = 0
 
-        while not self._stop.is_set():
-            assert self._capture is not None
-            ok, frame = self._capture.read()
+        while not stop.is_set():
+            ok, frame = cap.read()
+            if stop.is_set():
+                break  # a late frame from a camera being switched away from
             if not ok:
                 self.error = "camera read failed"
                 time.sleep(0.05)

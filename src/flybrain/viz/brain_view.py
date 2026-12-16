@@ -179,6 +179,9 @@ class BrainView:
         if self.cfg.style not in ("anatomical", "classic"):
             raise ValueError(f"viz.style must be 'anatomical' or 'classic', not {self.cfg.style!r}")
         self.anatomical = self.cfg.style == "anatomical"
+        #: Bright (outdoor) colours on; b switches. Only the anatomical style has
+        #: an indoor variant, so on "classic" this stays True and b does nothing.
+        self.vivid = True
 
         # -- project once: fixed orthographic camera ---------------------------------
         ax, ay = _AXES.get(self.cfg.projection, _AXES["xz"])
@@ -241,7 +244,6 @@ class BrainView:
             rest = self._rest * float(self.cfg.rest_level)
             self._plain_delta = (self._tint - rest).astype(np.float32)
             self._pathway = labels != NONE
-            self.vivid = True
             self._apply_look()
             all_idx = np.concatenate([self.pixel_index, self._halo_index])
             resting = np.zeros((h * w, 3), dtype=np.float32)

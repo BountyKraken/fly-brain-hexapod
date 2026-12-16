@@ -211,3 +211,16 @@ def test_max_active_per_step_clips_runaway(small_brain):
     net.set_drive(drive, np.full(drive.size, 400.0, dtype=np.float32))
     stats = net.run(300)
     assert stats.clipped_steps > 0
+
+
+def test_old_gpus_fall_back_to_the_cpu():
+    from flybrain.engine.lif import _arch_supported
+
+    built = ["sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120"]
+    assert not _arch_supported(built, 6, 1)  # GTX 10xx (Pascal)
+    assert not _arch_supported(built, 5, 2)  # Maxwell
+    assert _arch_supported(built, 7, 5)  # RTX 20xx
+    assert _arch_supported(built, 8, 9)  # RTX 40xx runs sm_86 code
+    assert _arch_supported(built, 12, 0)
+    assert _arch_supported(["sm_80", "compute_90"], 12, 0)  # PTX for newer cards
+    assert _arch_supported(["sm_90a"], 9, 0)

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from flybrain.vision.cameras import CameraInfo, choose, list_cameras, rank
+from flybrain.vision.pipeline import Percept
 
 PHONE = CameraInfo(
     0,
@@ -56,3 +59,156 @@ def test_listing_never_raises():
     cameras = list_cameras()  # empty off Windows; whatever is plugged in on it
     assert all(isinstance(c, CameraInfo) for c in cameras)
     assert [c.index for c in cameras] == list(range(len(cameras)))
+
+
+def test_a_usb_camera_is_real_whatever_its_name():
+    obsbot = CameraInfo(1, "OBSBOT Tiny 2 StreamCamera", r"\\?\usb#vid_3564&pid_fef8#{e53}\global")
+    assert not obsbot.virtual
+    assert choose([PHONE, obsbot])[0] is obsbot
+    # ...but OBS's own virtual camera is still virtual
+    assert OBS.virtual
+
+
+def test_a_numeric_camera_name_stays_text():
+    from flybrain.config import load_config
+
+    cfg = load_config(None, ["vision.camera_name=920"])
+    assert cfg.vision.camera_name == "920"
+    c920 = CameraInfo(3, "HD Pro Webcam C920", r"\\?\usb#vid_046d&pid_082d#{e53}\global")
+    assert choose([BUILT_IN, c920], name=cfg.vision.camera_name)[0] is c920
+
+
+# -- switching cameras, with a fake OpenCV --------------------------------------------------
+
+
+class _FakeCapture:
+    """A camera that opens if its index is in ``working``; read() can block."""
+
+    working: set[int] = set()
+    block_s = 0.0
+    alive: list[_FakeCapture] = []
+
+    def __init__(self, index, api=0):
+        self.index = index
+        self.opened = index in self.working
+        self.released = False
+        _FakeCapture.alive.append(self)
+
+    def isOpened(self):
+        return self.opened
+
+    def set(self, *_):
+        return True
+
+    def read(self):
+        import time
+
+        import numpy as np
+
+        assert not self.released, "read on a released camera"
+        if self.block_s:
+            time.sleep(self.block_s)
+        return self.opened, np.zeros((48, 64, 3), np.uint8)
+
+    def release(self):
+        self.released = True
+
+
+@pytest.fixture
+def fake_cameras(monkeypatch):
+    import types
+
+    import flybrain.vision.pipeline as pipeline
+
+    fake_cv2 = types.SimpleNamespace(
+        VideoCapture=_FakeCapture,
+        CAP_MSMF=1400,
+        CAP_ANY=0,
+        CAP_PROP_FRAME_WIDTH=3,
+        CAP_PROP_FRAME_HEIGHT=4,
+        CAP_PROP_FPS=5,
+        CAP_PROP_BUFFERSIZE=38,
+        flip=lambda frame, _: frame,
+        resize=lambda frame, size, interpolation=None: frame,
+        INTER_AREA=3,
+    )
+    cameras = [PHONE, BUILT_IN, USB]
+    monkeypatch.setattr(pipeline, "require_cv2", lambda: fake_cv2)
+    monkeypatch.setattr(pipeline, "list_cameras", lambda: list(cameras))
+    monkeypatch.setattr(pipeline, "PersonDetector", lambda cfg: _NoDetector())
+    monkeypatch.setattr(pipeline, "FoodDetector", lambda cfg: _NoDetector())
+    _FakeCapture.working = {0, 2, 3}
+    _FakeCapture.block_s = 0.0
+    _FakeCapture.alive = []
+    return pipeline
+
+
+class _NoDetector:
+    def detect(self, frame, now=None):
+        return (None, 0.0) if now is not None else None
+
+
+def _vision_threads():
+    import threading
+
+    return [t for t in threading.enumerate() if t.name == "flybrain-vision" and t.is_alive()]
+
+
+def test_auto_opens_the_laptop_camera_and_c_moves_on(fake_cameras):
+    from flybrain.config import VisionConfig
+
+    worker = fake_cameras.VisionWorker(VisionConfig())
+    worker.start()
+    try:
+        assert worker.camera is BUILT_IN
+        assert worker.switch_camera() == USB.label()
+        assert worker.switch_camera() == PHONE.label()
+        assert len(_vision_threads()) == 1
+    finally:
+        worker.stop()
+    assert all(cap.released for cap in _FakeCapture.alive)
+
+
+def test_a_lost_camera_clears_the_percept_and_c_brings_it_back(fake_cameras):
+    import time
+
+    from flybrain.config import VisionConfig
+
+    worker = fake_cameras.VisionWorker(VisionConfig())
+    worker.start()
+    try:
+        worker._publish(Percept(threat=1.0))
+        _FakeCapture.working = set()  # every camera unplugged
+        assert worker.switch_camera().startswith("camera lost")
+        assert worker.latest().threat == 0.0
+        assert _vision_threads() == []
+        _FakeCapture.working = {2}
+        assert worker.switch_camera() == BUILT_IN.label()
+        frames = worker._frames
+        time.sleep(0.2)
+        assert worker._frames > frames  # capture is running again
+        assert len(_vision_threads()) == 1
+    finally:
+        worker.stop()
+
+
+def test_a_stuck_read_does_not_leave_two_readers(fake_cameras):
+    import time
+
+    from flybrain.config import VisionConfig
+
+    worker = fake_cameras.VisionWorker(VisionConfig())
+    worker.start()
+    try:
+        time.sleep(0.05)
+        _FakeCapture.block_s = 3.0  # the camera stops delivering mid-read
+        time.sleep(0.1)
+        old = worker._capture
+        label = worker.switch_camera()
+        _FakeCapture.block_s = 0.0
+        assert label == USB.label()
+        time.sleep(3.5)  # the stuck read returns and its thread exits
+        assert old.released
+        assert len(_vision_threads()) == 1
+    finally:
+        worker.stop()

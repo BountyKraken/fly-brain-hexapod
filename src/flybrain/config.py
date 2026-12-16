@@ -421,6 +421,9 @@ def apply_overrides(cfg: Config, overrides: list[str]) -> Config:
             value = str(value).lower() in {"1", "yes", "on"}
         elif isinstance(current, float) and isinstance(value, int):
             value = float(value)
+        elif isinstance(current, str):
+            # A text field stays text: camera_name=920 means "C920", not 920.
+            value = raw
         setattr(target, leaf, value)
     return cfg
 

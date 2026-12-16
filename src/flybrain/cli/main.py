@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -98,6 +99,30 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--json", default="", metavar="FILE", help="write the report as JSON")
     bench.add_argument("--no-viz", action="store_true", help="exclude the visualiser")
     return parser
+
+
+#: Arguments naming a file or folder the user gave on the command line.
+_PATH_ARGS = ("config", "save_frames", "out", "raw", "connections", "annotations", "coordinates")
+
+
+def _paths_from_user_folder(args: argparse.Namespace) -> None:
+    """Resolve the user's relative paths against the folder they ran from.
+
+    The standalone FlyBrain.exe runs Python in its own unpacked app folder (so the
+    bundled config and brain data resolve), and says where the user actually was
+    in FLYBRAIN_USER_CWD. Without this, `FlyBrain.exe demo --save-frames shots`
+    would write into the hidden app folder.
+    """
+    base = os.environ.get("FLYBRAIN_USER_CWD")
+    if not base:
+        return
+    names = list(_PATH_ARGS)
+    if getattr(args, "command", None) == "bench":
+        names.append("json")  # a file name there; inspect's --json is a flag
+    for name in names:
+        value = getattr(args, name, None)
+        if isinstance(value, str) and value and not Path(value).is_absolute():
+            setattr(args, name, str(Path(base) / value))
 
 
 def _load(args: argparse.Namespace) -> Config:
@@ -309,6 +334,7 @@ COMMANDS = {
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    _paths_from_user_folder(args)
     if args.version:
         from .. import __version__
 

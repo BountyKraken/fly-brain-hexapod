@@ -20,7 +20,7 @@ from dataclasses import dataclass
 #: Name fragments of cameras that are not a camera on this machine: a phone
 #: streamed over the network, or software that re-publishes another source.
 VIRTUAL_NAMES = re.compile(
-    r"virtual|phone|link to windows|obs|ndi|droidcam|iriun|camo|epoccam|ivcam|"
+    r"virtual|phone|link to windows|\bobs\b|\bndi\b|droidcam|iriun|\bcamo\b|epoccam|ivcam|"
     r"snap camera|manycam|xsplit|mmhmm|nvidia broadcast|avatarify|splitcam|e2esoft",
     re.IGNORECASE,
 )
@@ -39,6 +39,8 @@ class CameraInfo:
     @property
     def virtual(self) -> bool:
         link = self.link.lower()
+        if link.startswith("\\\\?\\usb#"):
+            return False  # a device on a USB port is a real camera, whatever its name
         return (
             "vcamdevapi" in link
             or link.startswith(("\\\\?\\swd#", "\\\\?\\root#"))
@@ -69,7 +71,7 @@ def choose(cameras: list[CameraInfo], index: int = -1, name: str = "") -> list[C
     order = rank(cameras)
     wanted: list[CameraInfo] = []
     if name:
-        wanted = [c for c in order if name.lower() in c.name.lower()]
+        wanted = [c for c in order if str(name).lower() in c.name.lower()]
     elif index >= 0:
         wanted = [c for c in order if c.index == index]
     return wanted + [c for c in order if c not in wanted]

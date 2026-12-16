@@ -305,8 +305,7 @@ class BrainRuntime:
                     if key in (27, ord("q")):
                         break
                     if key == ord("c") and isinstance(self.vision, VisionWorker):
-                        label = self.vision.switch_camera()
-                        self.log(f"camera: {label or 'no other camera to switch to'}")
+                        self.log(f"camera: {self.vision.switch_camera()}")
                     if key == ord("b") and self.view is not None:
                         vivid = self.view.toggle_vivid()
                         self.log("colours: " + ("bright (outdoor)" if vivid else "indoor"))

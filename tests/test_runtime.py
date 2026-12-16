@@ -354,3 +354,46 @@ def test_demo_command_runs(capsys):
     )
     assert code == 0
     assert "real-time factor" in capsys.readouterr().out
+
+
+def test_the_b_key_is_harmless_on_the_classic_view(small_brain, small_config):
+    from flybrain.viz import BrainView
+
+    small_config.viz.style = "classic"
+    view = BrainView(small_brain, small_config.viz)
+    assert view.toggle_vivid() is True
+
+
+def test_b_switches_between_bright_and_indoor_colours(small_brain, small_config):
+    pytest.importorskip("cv2")
+    from flybrain.viz import BrainView
+
+    threat = np.arange(8, dtype=np.int64)
+    view = BrainView(small_brain, small_config.viz, threat_indices=threat)
+    rates = np.zeros(small_brain.n_neurons, dtype=np.float32)
+    rates[threat] = 60.0
+    bright = view.render(rates).astype(int)
+    assert view.toggle_vivid() is False
+    view._previous[:] = 0
+    indoor = view.render(rates).astype(int)
+    # Bright: more red, less of the other channels where the threat neurons are.
+    red_minus_rest = lambda img: (img[..., 2] - img[..., :2].mean(axis=-1)).sum()  # noqa: E731
+    assert red_minus_rest(bright) > red_minus_rest(indoor)
+    assert view.toggle_vivid() is True
+
+
+def test_user_paths_resolve_from_where_the_exe_was_started(monkeypatch, tmp_path):
+    from flybrain.cli.main import _paths_from_user_folder
+
+    monkeypatch.setenv("FLYBRAIN_USER_CWD", str(tmp_path))
+    args = build_parser().parse_args(["demo", "--save-frames", "shots", "-c", "my.toml"])
+    _paths_from_user_folder(args)
+    assert args.save_frames == str(tmp_path / "shots")
+    assert args.config == str(tmp_path / "my.toml")
+    inspect = build_parser().parse_args(["inspect", "--json"])
+    _paths_from_user_folder(inspect)
+    assert inspect.json is True
+    monkeypatch.delenv("FLYBRAIN_USER_CWD")
+    plain = build_parser().parse_args(["demo", "--save-frames", "shots"])
+    _paths_from_user_folder(plain)
+    assert plain.save_frames == "shots"

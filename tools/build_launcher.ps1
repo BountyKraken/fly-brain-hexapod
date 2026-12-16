@@ -7,6 +7,11 @@
 # or download is needed. The exe is gitignored; rebuild it after a fresh clone.
 # Only tools\launcher\FlyBrain.cs or the icon changing needs a rebuild: the
 # launcher runs the code in src\ as it is, so Python changes are picked up.
+#
+# -Out puts the exe elsewhere; tools\build_portable.py uses it for the standalone
+# app, which is this same launcher with the app appended.
+
+param([string]$Out)
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -21,7 +26,7 @@ if (-not $csc) {
 
 $src = Join-Path $PSScriptRoot 'launcher\FlyBrain.cs'
 $icon = Join-Path $PSScriptRoot 'launcher\flybrain.ico'
-$out = Join-Path $repo 'FlyBrain.exe'
+$out = if ($Out) { $Out } else { Join-Path $repo 'FlyBrain.exe' }
 
 & $csc /nologo /target:exe /optimize+ /platform:anycpu "/win32icon:$icon" "/out:$out" $src
 if ($LASTEXITCODE -ne 0) {
