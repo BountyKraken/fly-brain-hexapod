@@ -297,7 +297,16 @@ class BrainRuntime:
         )
         peak = ""
         if self.device.type == "cuda":  # pragma: no cover - needs a GPU
-            peak = f"\n  peak VRAM       : {torch.cuda.max_memory_allocated() / 1e6:.0f} MB"
+            # torch's own peak, then the whole card (every process, the CUDA
+            # context and the display included), which is what the 6 GB ceiling
+            # on a laptop actually applies to.
+            free, total = torch.cuda.mem_get_info(self.device)
+            peak = (
+                f"\n  peak VRAM       : {torch.cuda.max_memory_allocated() / 1e6:.0f} MB "
+                f"allocated, {torch.cuda.max_memory_reserved() / 1e6:.0f} MB reserved by torch"
+                f"\n  card memory     : {(total - free) / 2**30:.2f} of "
+                f"{total / 2**30:.2f} GiB in use (all processes)"
+            )
         return (
             f"frames            : {len(reports)}\n"
             f"  wall / frame    : {wall.mean():.1f} ms (p95 {np.percentile(wall, 95):.1f})\n"

@@ -29,10 +29,18 @@ see [limitations](#limitations).
 git clone https://github.com/BountyKraken/fly-brain-hexapod
 cd fly-brain-hexapod
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
+# NVIDIA GPU: install a CUDA build of torch first. Plain `pip install torch` on
+# Windows is CPU-only. cu132 needs a driver that supports CUDA 13.2+; older
+# drivers can use cu126.
+pip install torch --index-url https://download.pytorch.org/whl/cu132
 pip install -e ".[vision]"
 
 flybrain demo --frames 300 --window       # scripted percepts, no camera, no data needed
 ```
+
+Don't install `.[dev]` into the same environment you run the window from: it
+pulls in `opencv-python-headless`, which replaces the GUI build and leaves
+`cv2.imshow` without a window. For the tests, `pip install pytest` is enough.
 
 `demo` runs the whole pipeline against a synthetic connectome and a scripted
 scene (empty → food left → food right → threat → empty), so you can watch the
@@ -129,10 +137,26 @@ flybrain bench --frames 120 --json bench.json
 
 One frame simulates `runtime.max_brain_ms_per_frame` of brain time (default
 10 ms). True real time at 30 FPS would be 33.3 ms per frame, which the full
-connectome does not reach on a 3060 Laptop. If you need more, in order: raise
-`lif.dt_ms` to 0.2–0.5 (the integrator is unconditionally stable), lower the
-brain-time budget, cut `viz.max_points`, or rebuild the cache with a higher
-`--min-syn-count`.
+connectome does not reach on a 3060 Laptop.
+
+Measured on an RTX 3060 Laptop (6 GB), full FlyWire 783 connectome, scripted
+scene, brain view on:
+
+| `max_brain_ms_per_frame` | fps | brain sim / frame | draw / frame | real-time factor |
+|---|---|---|---|---|
+| 10 (default) | 32.5 | 16 ms | 13 ms | 0.33x |
+| 20 | 22.5 | 30 ms | 13 ms | 0.46x |
+| 33.3 | 15.5 | 48 ms | 14 ms | 0.53x |
+
+The whole card sat at 1.1 of 6 GB in use with the desktop running; the brain
+itself is under 100 MB. Most of the speed comes from running the brain in
+blocks as long as the synaptic delay and replaying each block as a CUDA graph
+(`lif.cuda_graphs`); without that, launching ~20 tiny kernels per 0.1 ms step
+held the same machine to 6 fps and 0.06x.
+
+If you need more, in order: raise `lif.dt_ms` to 0.2–0.5 (the integrator is
+unconditionally stable), lower the brain-time budget, cut `viz.max_points`, or
+rebuild the cache with a higher `--min-syn-count`.
 
 ## Configuration
 

@@ -43,6 +43,9 @@ w_syn_mv = 0.275
 poisson_gain = 250.0
 glutamate_inhibitory = true
 router = "gather"
+# Not a model parameter: replay each block of steps as a CUDA graph (CUDA only).
+# Same spikes either way; off is ~4x slower on a laptop GPU.
+cuda_graphs = true
 
 [vision]
 enabled = true

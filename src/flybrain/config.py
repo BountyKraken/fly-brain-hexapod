@@ -123,6 +123,10 @@ class LIFConfig:
     router: str = "gather"  # gather | spmv
     #: Cap on spikes routed per step; prevents a runaway from locking the GPU.
     max_active_per_step: int = 0  # 0 = unlimited
+    #: On CUDA, replay each block of integration steps as one captured CUDA graph.
+    #: The per-step work is ~20 tiny kernels, so without graphs a laptop GPU spends
+    #: its time launching kernels rather than running them. Off = plain eager mode.
+    cuda_graphs: bool = True
 
 
 @dataclass
