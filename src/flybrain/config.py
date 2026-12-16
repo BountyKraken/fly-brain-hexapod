@@ -57,6 +57,15 @@ class RuntimeConfig:
     #: Stop after N frames (0 = run until the window is closed / Ctrl-C).
     max_frames: int = 0
     stats_every: int = 30
+    #: Put the brain back to rest once no sensory group has been driven for this
+    #: much brain time and it is still firing on its own (0 = never). The full
+    #: FlyWire brain can fall into self-sustaining activity (mushroom body and
+    #: antennal lobe locking each other on) that silences the escape neurons;
+    #: the model has no spontaneous activity, so firing with no input that
+    #: outlasts this window is that state, not a response to anything.
+    idle_reset_ms: float = 300.0
+    #: Whole-brain mean rate (Hz per neuron) that counts as "still firing".
+    idle_reset_hz: float = 0.01
 
 
 @dataclass

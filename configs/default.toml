@@ -14,6 +14,11 @@ target_fps = 30.0
 # OpenCV and the visualiser also run. `flybrain bench` prints the real factor.
 max_brain_ms_per_frame = 10.0
 stats_every = 30
+# Reset the brain to rest when nothing has been driven for this long (brain time)
+# but it keeps firing on its own: on the real connectome that is a runaway state
+# that silences the giant fibre until a restart. 0 disables.
+idle_reset_ms = 300.0
+idle_reset_hz = 0.01
 
 [connectome]
 source = "auto"              # auto | cache | synthetic

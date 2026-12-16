@@ -184,17 +184,27 @@ Stated plainly, because this is the kind of project that invites overclaiming:
 
 * **It is not a fly.** It is a wiring diagram with a point-neuron model on top,
   driven by a webcam. No learning, no neuromodulation, no internal state beyond
-  membrane voltage and conductance, no background activity — with no sensory
-  input the network is completely silent, which no real brain is.
+  membrane voltage and conductance, no background activity — from rest, with no
+  sensory input the network is completely silent, which no real brain is.
+* **The full brain can lock itself on.** After a run of food and threat input
+  the FlyWire network can fall into self-sustaining firing (Kenyon cells and
+  antennal lobe local neurons, about 4 Hz across the whole brain) that silences
+  the giant fibre. `runtime.idle_reset_ms` puts the brain back to rest once
+  nothing has been driven for 300 ms of brain time and it is still firing;
+  escape works again straight after. It does not catch the state while a
+  threat stays in view the whole time.
+* **Food barely reaches the walking neurons.** On the real connectome the sugar
+  GRNs drive feeding motor neurons, as in Shiu et al., but DNp09 and DNa02 only
+  get a few Hz, so FORAGE triggers rarely. Threat → DNp01 → ESCAPE is strong.
 * **The legs are not modelled.** A fly's legs are run by the ventral nerve cord,
   which is not in this connectome. Descending rates are turned into a tripod gait
   by about fifty lines of Python.
 * **"Green means food" is made up.** A fly has no colour-driven foraging pathway
   of this kind. It is in here because a webcam can find green blobs on a CPU
   while the brain eats the GPU.
-* **Sugar GRNs need manual root IDs.** "Sugar GRN" is not a FlyWire annotation;
-  Shiu et al. derived that population by clustering. See
-  [docs/data.md](docs/data.md).
+* **Sugar GRNs are a hand-carried list.** "Sugar GRN" is not a FlyWire
+  annotation; Shiu et al. derived that population by clustering. The config
+  carries their 31 IDs, moved to release 783. See [docs/data.md](docs/data.md).
 * **Two model details are unverified** against the primary methods — the Poisson
   input weight and the refractory handling of driven neurons. Both are flagged
   in [docs/model.md](docs/model.md) rather than quietly presented as published.
@@ -207,7 +217,7 @@ Stated plainly, because this is the kind of project that invites overclaiming:
 
 ```bash
 pip install -e ".[dev]"
-pytest                 # 87 tests, CPU only, no data required
+pytest                 # 97 tests, CPU only (one more runs on CUDA), no data required
 ruff check . && ruff format --check .
 mypy
 ```
