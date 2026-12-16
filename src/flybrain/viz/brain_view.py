@@ -401,7 +401,7 @@ class BrainView:
             flat = np.bincount(
                 self._glow_index[rows], weights=bright[rows], minlength=cells
             ).astype(np.float32)
-            if flat.max() <= 0:
+            if not flat.any():
                 continue
             heat: np.ndarray = cv2.GaussianBlur(flat.reshape(self._gh, self._gw), (0, 0), sigma)
             # Saturating curve: a handful of active neurons glows, a whole
