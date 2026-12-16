@@ -107,6 +107,59 @@ def test_brain_view_subsamples_but_keeps_named_populations(small_brain, small_co
     assert set(forced.tolist()) <= set(view.visible.tolist())
 
 
+def test_anatomical_view_is_grey_at_rest_and_tints_by_pathway(small_brain, small_config):
+    pytest.importorskip("cv2")
+    from flybrain.viz import BrainView
+    from flybrain.viz.brain_view import FOOD, THREAT
+
+    small_config.viz.style = "anatomical"
+    small_config.viz.show_camera = False
+    threat = np.flatnonzero(small_brain.cell_type.match(["LC4", "LPLC2"]))
+    food = np.flatnonzero(small_brain.cell_type.match(["GRN_sugar"]))
+    view = BrainView(small_brain, small_config.viz, threat_indices=threat, food_indices=food)
+    assert (view.labels[np.searchsorted(view.visible, threat)] == THREAT).all()
+    assert (view.labels[np.searchsorted(view.visible, food)] == FOOD).all()
+
+    rest = view.render(np.zeros(small_brain.n_neurons, dtype=np.float32)).astype(np.int32)
+    # Everything is grey at rest: no channel strays far from the others.
+    spread = rest.max(axis=2) - rest.min(axis=2)
+    brain = rest.sum(axis=2) > 3 * 30
+    assert brain.any()
+    assert spread[brain].max() <= 12
+
+    for indices, hot, cold in ((threat, 2, 1), (food, 1, 2)):
+        view = BrainView(small_brain, small_config.viz, threat_indices=threat, food_indices=food)
+        rates = np.zeros(small_brain.n_neurons, dtype=np.float32)
+        rates[indices] = 120.0
+        frame = view.render(rates).astype(np.int32)
+        rows = np.searchsorted(view.visible, indices)
+        xs, ys = view.pixel_xy[rows, 0], view.pixel_xy[rows, 1]
+        patch = frame[ys, xs]
+        assert patch[:, hot].mean() > patch[:, cold].mean() + 40
+
+
+def test_pathway_labels_do_not_cross_inhibitory_synapses(small_brain):
+    from flybrain.viz.brain_view import FOOD, NONE, THREAT, pathway_labels
+
+    threat = np.flatnonzero(small_brain.cell_type.match(["LC4", "LPLC2"]))
+    food = np.flatnonzero(small_brain.cell_type.match(["GRN_sugar"]))
+    labels = pathway_labels(small_brain, threat, food, hops=2)
+    assert set(np.unique(labels).tolist()) <= {NONE, THREAT, FOOD}
+    # The escape gate is driven by looming; the walking DN it inhibits is fed by sugar.
+    gate = small_brain.cell_type.match(["IN_escape_gate"])
+    dna02 = small_brain.cell_type.match(["DNa02"])
+    assert (labels[gate] == THREAT).all()
+    assert (labels[dna02] == FOOD).all()
+
+
+def test_unknown_viz_style_is_rejected(small_brain, small_config):
+    from flybrain.viz import BrainView
+
+    small_config.viz.style = "spinny"
+    with pytest.raises(ValueError, match=r"viz\.style"):
+        BrainView(small_brain, small_config.viz)
+
+
 # -- the loop -------------------------------------------------------------------------------
 
 

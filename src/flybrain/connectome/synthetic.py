@@ -29,7 +29,9 @@ class _Population:
     #: Sides to instantiate.
     sides: tuple[str, ...] = ("left", "right")
     inhibitory: bool = False
-    #: Rough anatomical placement, in micrometres, as (x, y, z) of the cluster centre.
+    #: Rough anatomical placement of the left-side cluster centre, in micrometres,
+    #: in FlyWire's frame: x runs left to right, y runs dorsal to ventral (down),
+    #: z is depth. The right side is mirrored in x.
     centre: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
@@ -37,16 +39,18 @@ class _Population:
 #: FlyWire / hemibrain nomenclature so a config written against the synthetic
 #: brain keeps working against the real one (see docs/model.md for caveats).
 SYNTHETIC_POPULATIONS: tuple[_Population, ...] = (
-    _Population("LC4", "optic", "visual_projection", centre=(-140.0, 40.0, 120.0)),
-    _Population("LPLC2", "optic", "visual_projection", centre=(-150.0, 20.0, 150.0)),
-    _Population("GRN_sugar", "sensory", "gustatory", centre=(0.0, -60.0, -120.0)),
-    _Population("DNp01", "descending", "descending", centre=(20.0, -10.0, -80.0)),
-    _Population("DNa02", "descending", "descending", centre=(40.0, -20.0, -70.0)),
-    _Population("DNp09", "descending", "descending", centre=(10.0, -30.0, -90.0)),
+    # Lobula / lobula plate, inside the optic lobes.
+    _Population("LC4", "optic", "visual_projection", centre=(-165.0, -10.0, 0.0)),
+    _Population("LPLC2", "optic", "visual_projection", centre=(-172.0, 30.0, 10.0)),
+    # Subesophageal zone, bottom centre.
+    _Population("GRN_sugar", "sensory", "gustatory", centre=(-25.0, 105.0, -10.0)),
+    _Population("DNp01", "descending", "descending", centre=(-35.0, 55.0, 30.0)),
+    _Population("DNa02", "descending", "descending", centre=(-55.0, 70.0, 20.0)),
+    _Population("DNp09", "descending", "descending", centre=(-20.0, 80.0, 25.0)),
     _Population(
-        "IN_escape_gate", "central", "interneuron", inhibitory=True, centre=(0.0, 30.0, 0.0)
+        "IN_escape_gate", "central", "interneuron", inhibitory=True, centre=(-75.0, 15.0, 0.0)
     ),
-    _Population("IN_feeding", "central", "interneuron", centre=(0.0, -40.0, -40.0)),
+    _Population("IN_feeding", "central", "interneuron", centre=(-35.0, 90.0, -15.0)),
 )
 
 #: Population size the arc strengths below were tuned at. Arc synapse counts are
@@ -74,6 +78,53 @@ SYNTHETIC_ARCS: tuple[tuple[str, str, float, str], ...] = (
     ("IN_feeding", "DNa02", 6, "ipsi"),
     ("IN_feeding", "DNp09", 6, "all"),
 )
+
+
+#: Neuropil blobs of the brain-shaped layout, in micrometres (FlyWire frame, left
+#: side; mirrored for the right): (share of neurons, centre xyz, radii xyz, shell).
+#: ``shell`` > 0 samples a hollow ellipsoid of that relative thickness, which is
+#: what gives the optic lobes their layered look in a frontal view. Shares are
+#: loose: about 60% of a real fly's neurons are in the optic lobes.
+_Blob = tuple[float, tuple[float, float, float], tuple[float, float, float], float]
+_NEUROPILS: tuple[_Blob, ...] = (
+    (0.20, (-60.0, 0.0, 0.0), (80.0, 100.0, 60.0), 0.0),  # central brain, diffuse
+    (0.03, (-75.0, -78.0, 30.0), (28.0, 22.0, 20.0), 0.0),  # mushroom body calyx
+    (0.02, (-110.0, -45.0, 10.0), (24.0, 28.0, 20.0), 0.0),  # lateral horn
+    (0.03, (-42.0, 32.0, -40.0), (26.0, 26.0, 22.0), 0.0),  # antennal lobe
+    (0.02, (-20.0, -22.0, 10.0), (26.0, 12.0, 12.0), 0.0),  # central complex (half)
+    (0.06, (-30.0, 92.0, 0.0), (40.0, 28.0, 30.0), 0.0),  # subesophageal zone
+    (0.30, (-218.0, 0.0, 0.0), (48.0, 110.0, 60.0), 0.35),  # medulla
+    (0.10, (-268.0, 0.0, 0.0), (14.0, 112.0, 55.0), 0.5),  # lamina
+    (0.14, (-168.0, 12.0, 10.0), (26.0, 72.0, 40.0), 0.0),  # lobula + lobula plate
+    (0.10, (-150.0, -5.0, 0.0), (130.0, 95.0, 55.0), 0.08),  # cortex rind
+)
+
+
+def _brain_shape(n: int, side: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Sample ``n`` positions shaped like a frontal fly brain.
+
+    Neurons on the left get negative x, on the right positive x, and midline
+    neurons land in the central brain near x = 0, so ``side`` stays honest.
+    """
+    shares = np.array([p[0] for p in _NEUROPILS])
+    pick = rng.choice(len(_NEUROPILS), size=n, p=shares / shares.sum())
+    out = np.zeros((n, 3), dtype=np.float32)
+    for k, (_, centre, radii, shell) in enumerate(_NEUROPILS):
+        rows = np.flatnonzero(pick == k)
+        if rows.size == 0:
+            continue
+        d = rng.normal(size=(rows.size, 3))
+        d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
+        if shell > 0:
+            r = 1.0 - shell * rng.random(rows.size)
+        else:
+            r = rng.random(rows.size) ** (1.0 / 3.0)
+        out[rows] = np.asarray(centre) + d * r[:, None] * np.asarray(radii)
+    x = np.abs(out[:, 0])
+    out[:, 0] = np.where(side == "right", x, -x)
+    mid = side == "center"
+    out[mid, 0] = rng.normal(0.0, 12.0, size=int(mid.sum()))
+    return out
 
 
 def build_synthetic(
@@ -131,8 +182,10 @@ def build_synthetic(
     super_class[rest] = "central"
     cell_class[rest] = "interneuron"
     side[rest] = rng.choice(["left", "right", "center"], size=rest.size, p=[0.47, 0.47, 0.06])
-    positions[rest] = rng.normal(0.0, 90.0, size=(rest.size, 3))
-    positions[rest, 1] *= 0.6  # the brain is flatter than it is wide
+    # Draw from the main stream anyway so the connectivity below is unchanged,
+    # then place the neurons with a brain-shaped sampler on its own stream.
+    rng.normal(0.0, 90.0, size=(rest.size, 3))
+    positions[rest] = _brain_shape(rest.size, side[rest], np.random.default_rng(seed + 7919))
 
     # -- random background connectivity -----------------------------------------------
     n_random = round(out_degree * n_neurons)

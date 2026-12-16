@@ -253,8 +253,22 @@ class VizConfig:
     height: int = 700
     #: Projection plane of the static camera. NO rotation, ever: the camera is
     #: fixed on purpose so the brain is legible frame to frame.
-    projection: str = "xz"  # xy | xz | yz
-    flip_vertical: bool = True
+    projection: str = "xy"  # xy | xz | yz
+    #: FlyWire's y axis already points down (ventral), which is image-down, so
+    #: the frontal "xy" view needs no flip.
+    flip_vertical: bool = False
+    #: "anatomical": every neuron grey at rest, lit green or red by which pathway
+    #: (food or threat) it belongs to once it fires, with a soft glow over the
+    #: active region. "classic": the original fixed-colour population view.
+    style: str = "anatomical"
+    #: Brightness of one resting neuron (0-1). Overlapping neurons add up, so
+    #: dense neuropils read as lighter grey and the brain's shape shows at rest.
+    rest_level: float = 0.4
+    #: Strength of the regional glow under active neurons (0 turns it off).
+    glow: float = 0.9
+    #: Synaptic hops out from the injected populations used to decide which
+    #: neurons count as food or threat pathway.
+    pathway_hops: int = 2
     dot_size: int = 1
     #: Highlighted populations (injection groups / readouts) get a bigger dot.
     highlight_dot_size: int = 3

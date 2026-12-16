@@ -106,10 +106,17 @@ the outside legs and shortens or reverses it on the inside, which spins the body
 even at zero forward drive. Output is 18 joint angles, as deflection from
 neutral, sent as JSON over UDP (see [docs/hardware.md](docs/hardware.md)).
 
-**The view.** A fixed orthographic projection of the real neuron positions —
-the camera never rotates, on purpose — with one pixel per neuron, three for the
-wired populations. Grey is rest, red is threat and escape, green is food and
-foraging.
+**The view.** A fixed frontal projection of the real neuron positions (optic
+lobes either side, central brain in the middle) — the camera never rotates, on
+purpose — with one pixel per neuron, three for the wired populations. Every
+neuron is grey at rest. When it fires it lights up red if it is on the threat
+pathway (within `viz.pathway_hops` excitatory synapses of the looming inputs),
+green if it is on the food pathway, and a soft glow marks the active region.
+`viz.style = "classic"` brings back the old fixed-colour view.
+
+| idle | food | threat |
+| --- | --- | --- |
+| ![idle](docs/img/brain_idle.png) | ![food](docs/img/brain_food.png) | ![threat](docs/img/brain_threat.png) |
 
 ## Performance
 
