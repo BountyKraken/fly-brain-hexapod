@@ -108,9 +108,12 @@ max_rate_hz = 150.0
 #   720575940627961104 -> 720575940630882039
 # Sides follow the 783 annotation table (Schlegel et al. 2024), which puts the
 # list Shiu et al. call "right hemisphere" on side = "left", and the other way
-# round; the side filter below would otherwise drop every one of them. 783 annotations label a few of these LB3d (high salt) or LB4b rather than
-# LB3c (sugar); they are kept as published because that is the set the model was
-# validated with. cell_types = ["LB3c"] selects the annotated sugar GRNs instead.
+# round; the side filter below would otherwise drop every one of them.
+# In the 783 annotations only 15 of the 31 are LB3c (sugar); the rest are LB3d
+# (high salt, 5), LB4b (9) and LB3b (2). They are kept as published because that
+# is the set the model was validated with. cell_types = ["LB3c"] with
+# root_ids = [] selects the 32 annotated sugar GRNs instead (20 left, 12 right),
+# only 15 of which are in this list.
 [[injection.groups]]
 name = "sugar_left"
 cell_types = ["GRN_sugar"]

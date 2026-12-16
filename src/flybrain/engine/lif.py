@@ -27,12 +27,14 @@ Implementation notes that matter on a 6 GB laptop GPU:
   integration steps with no host round trip. On CUDA those steps are replayed
   as one captured graph: a step is ~20 kernels on 139k floats, each a few
   microseconds of GPU work, so launching them one by one was the real cost.
-* State updates are in-place. The only per-block allocations are the gathered
-  edge slices, whose size tracks the spike count.
+* State updates are in-place. The only per-block allocations are a copy of the
+  ring slots the block drains (steps x n bools) and the gathered edge slices,
+  whose size tracks the spike count.
 """
 
 from __future__ import annotations
 
+import contextlib
 import math
 import warnings
 from dataclasses import dataclass, field
@@ -360,12 +362,12 @@ class LIFNetwork:
         if total > self._arange.numel():
             self._arange = torch.arange(total * 2, dtype=torch.int64, device=self.device)
         offsets = torch.cumsum(counts, dim=0).sub_(counts)
-        flat = torch.repeat_interleave(starts, counts)
-        flat += self._arange[:total] - torch.repeat_interleave(offsets, counts)
+        flat = torch.repeat_interleave(starts, counts, output_size=total)
+        flat += self._arange[:total] - torch.repeat_interleave(offsets, counts, output_size=total)
 
         targets = self.indices.index_select(0, flat).to(torch.int64)
         values = self.weights.index_select(0, flat).to(torch.float32)
-        targets += torch.repeat_interleave(step_of, counts) * self.n
+        targets += torch.repeat_interleave(step_of, counts, output_size=total) * self.n
         block_input.view(-1).index_add_(0, targets, values)
         return total
 
@@ -413,6 +415,11 @@ class LIFNetwork:
             with torch.cuda.graph(graph):
                 self._integrate_block(steps)
         except RuntimeError as exc:  # pragma: no cover - depends on driver / torch build
+            # A capture the driver invalidated leaves that error pending, and the
+            # next kernel launch would raise it. synchronize() does not clear it;
+            # one throwaway launch does.
+            with contextlib.suppress(RuntimeError):
+                torch.zeros(1, device=self.device).add_(1)
             warnings.warn(
                 f"CUDA graph capture failed ({exc}); running eagerly. Set "
                 "lif.cuda_graphs = false to silence this.",
@@ -446,8 +453,8 @@ class LIFNetwork:
         if total > self._arange.numel():
             self._arange = torch.arange(total * 2, dtype=torch.int64, device=self.device)
         offsets = torch.cumsum(counts, dim=0).sub_(counts)
-        flat = torch.repeat_interleave(starts, counts)
-        flat += self._arange[:total] - torch.repeat_interleave(offsets, counts)
+        flat = torch.repeat_interleave(starts, counts, output_size=total)
+        flat += self._arange[:total] - torch.repeat_interleave(offsets, counts, output_size=total)
 
         # index_add_ takes an int32 index, so the targets never need widening.
         targets = self.indices.index_select(0, flat)

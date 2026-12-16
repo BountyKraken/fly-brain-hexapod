@@ -44,7 +44,7 @@ pulls in `opencv-python-headless`, which replaces the GUI build and leaves
 
 `demo` runs the whole pipeline against a synthetic connectome and a scripted
 scene (empty → food left → food right → threat → empty), so you can watch the
-behaviour switch before downloading 10 GB of anything.
+behaviour switch before downloading anything.
 
 With a camera:
 
@@ -82,11 +82,11 @@ flybrain run -s lif.dt_ms=0.2 -s runtime.max_brain_ms_per_frame=20 -s robot.link
 Full diagram and module map in [docs/architecture.md](docs/architecture.md).
 
 **Connectome → cache.** `flybrain build` streams the FlyWire connection table
-(22M rows), collapses the per-neuropil rows into neuron pairs, drops pairs below
+(5.3M rows in the Codex file), collapses the per-neuropil rows into neuron pairs, drops pairs below
 5 synapses, assigns each neuron a sign from its predicted transmitter (GABA and
 glutamate inhibitory, per Shiu et al.), and packs the result into
-presynaptic-major CSR with int32 indices and fp16 weights. 50M synapses come to
-about 300 MB, which is the point: it has to sit on a 6 GB laptop GPU next to
+presynaptic-major CSR with int32 indices and fp16 weights. The 3.7M neuron
+pairs that are left come to 25 MB, which is the point: it has to sit on a 6 GB laptop GPU next to
 OpenCV.
 
 **The engine.** Leaky integrate-and-fire with the published parameters
@@ -216,7 +216,7 @@ Stated plainly, because this is the kind of project that invites overclaiming:
 ## Development
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev]"   # in its own venv: .[dev] swaps in headless OpenCV
 pytest                 # 97 tests, CPU only (one more runs on CUDA), no data required
 ruff check . && ruff format --check .
 mypy

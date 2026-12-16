@@ -1,8 +1,9 @@
 # Getting the connectome
 
-**Nothing in this repository ships FlyWire data.** The dataset is ~1–10 GB,
-licensed CC BY 4.0, and the download portal requires an account, so you fetch it
-yourself and convert it once.
+**Nothing in this repository ships FlyWire data.** The recommended download is
+about 100 MB (the Zenodo route below is 852 MB), licensed CC BY 4.0, and the
+connection table needs a free Codex account, so you fetch it yourself and convert
+it once.
 
 Until you do, everything still runs: `connectome.source = "auto"` falls back to a
 synthetic stand-in brain with the same structure (see
@@ -73,8 +74,7 @@ project deliberately does not fetch the data for you.
 `proofread_connections_783.feather` (852 MB): one row per neuron pair per
 neuropil, with columns `pre_pt_root_id`, `post_pt_root_id`, `neuropil`,
 `syn_count` and per-transmitter averages. The converter reads Feather when
-pandas + pyarrow are installed (`pip install -e ".[dev]"` or `pip install pandas
-pyarrow`).
+pandas + pyarrow are installed (`pip install pandas pyarrow`).
 
 That record has no annotation table, so pair it with
 [flyconnectome/flywire_annotations](https://github.com/flyconnectome/flywire_annotations)
@@ -103,8 +103,10 @@ flybrain build \
 5. Packs it into presynaptic-major CSR with int32 indices and fp16 weights, and
    writes a single `.npz`.
 
-Expect roughly 5–15 minutes and ~4 GB of RAM for the full dataset. The cache for
-the whole brain is about 300 MB.
+From the Codex CSV this takes about 20 seconds on an RTX 3060 laptop, and the
+cache is 30 MB on disk (25 MB packed in memory) for 139,248 neurons and 3.7M
+connections at the default `--min-syn-count 5`. The Feather route reads more and
+takes longer.
 
 ### Checking what you got
 
@@ -141,9 +143,11 @@ original). Two things to know:
 
 * The 783 annotation table puts Shiu et al.'s "right hemisphere" list on
   `side = "left"` and their left list on `"right"`; the config follows the table.
-* The 783 table labels some of these neurons LB3d (high salt) or LB4b rather than
-  LB3c (sugar). The published list is kept because it is what the model was
-  validated with; `cell_types = ["LB3c"]` selects the annotated sugar GRNs.
+* The 783 table labels only 15 of the 31 LB3c (sugar); the rest are LB3d (high
+  salt, 5), LB4b (9) and LB3b (2). The published list is kept because it is what
+  the model was validated with. `cell_types = ["LB3c"]` with `root_ids = []`
+  selects the 32 annotated sugar GRNs instead, only 15 of which are in the list,
+  so it is a different population, not a cleaned-up one.
 
 The format, for your own populations:
 
