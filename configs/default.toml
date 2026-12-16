@@ -1,0 +1,187 @@
+# flybrain default configuration.
+#
+# Works out of the box: with no connectome cache built it runs the synthetic
+# brain, and the populations below exist in both the synthetic brain and (by
+# name) the FlyWire annotations. Every value here is documented in
+# src/flybrain/config.py.
+
+[runtime]
+device = "auto"
+seed = 0
+target_fps = 30.0
+# Simulated brain time per frame. 33.3 ms would be true real time at 30 FPS;
+# 10 ms is what a 6 GB laptop GPU can sustain on the full connectome while
+# OpenCV and the visualiser also run. `flybrain bench` prints the real factor.
+max_brain_ms_per_frame = 10.0
+stats_every = 30
+
+[connectome]
+source = "auto"              # auto | cache | synthetic
+cache = "data/cache/flywire_783.npz"
+weight_dtype = "float16"
+vram_budget_mb = 512.0
+min_syn_count = 5
+
+[connectome.synthetic]
+n_neurons = 8192
+out_degree = 24.0
+population_size = 32
+
+# Leaky integrate-and-fire parameters from Shiu et al. 2024 (Nature 634:210-219).
+# Do not change these casually: they are a published, calibrated set, and w_syn
+# in particular is that model's single free parameter.
+[lif]
+dt_ms = 0.1
+v_rest_mv = -52.0
+v_reset_mv = -52.0
+v_threshold_mv = -45.0
+tau_m_ms = 20.0
+tau_syn_ms = 5.0
+refractory_ms = 2.2
+delay_ms = 1.8
+w_syn_mv = 0.275
+poisson_gain = 250.0
+glutamate_inhibitory = true
+router = "gather"
+
+[vision]
+enabled = true
+camera_index = 0
+width = 640
+height = 480
+process_width = 320
+flip_horizontal = true
+smoothing = 0.6
+
+[vision.person]
+backend = "motion"           # motion | hog (OpenCV 4 only) | yunet (needs a model)
+min_area_frac = 0.012
+loom_rate_full = 0.9
+
+[vision.food]
+hue_low = 38
+hue_high = 85
+sat_min = 70
+val_min = 50
+min_area_frac = 0.004
+full_area_frac = 0.09
+
+# ----------------------------------------------------------------------------
+# Sensory injection: percept channel -> Poisson drive on a named population.
+# ----------------------------------------------------------------------------
+
+# Looming / threat -> lobula columnar neurons, the fly's looming detectors.
+# LC4 is tuned to angular velocity and LPLC2 to expansion; together they drive
+# the giant fibre (von Reyn et al. 2017, Ache et al. 2019).
+[[injection.groups]]
+name = "looming_left"
+cell_types = ["LC4", "LPLC2"]
+side = "left"
+driver = "threat_left"
+max_rate_hz = 150.0
+
+[[injection.groups]]
+name = "looming_right"
+cell_types = ["LC4", "LPLC2"]
+side = "right"
+driver = "threat_right"
+max_rate_hz = 150.0
+
+# Food -> sugar-sensing gustatory receptor neurons.
+# NOTE: "sugar GRN" is not a FlyWire annotation string. Shiu et al. identified
+# this population by clustering GRN connectivity, so against the real connectome
+# you must supply root IDs (see docs/data.md) -- the cell_types entry below only
+# matches the synthetic brain.
+[[injection.groups]]
+name = "sugar_left"
+cell_types = ["GRN_sugar"]
+root_ids = []
+side = "left"
+driver = "food_left"
+max_rate_hz = 150.0
+
+[[injection.groups]]
+name = "sugar_right"
+cell_types = ["GRN_sugar"]
+root_ids = []
+side = "right"
+driver = "food_right"
+max_rate_hz = 150.0
+
+# ----------------------------------------------------------------------------
+# Motor readout: descending neuron populations -> behaviour.
+# Names the decoder understands: escape, escape_left, escape_right, forward,
+# turn_left, turn_right. Anything else is still shown on the HUD.
+# ----------------------------------------------------------------------------
+
+# DNp01 is the giant fibre: the fly's escape command neuron.
+[[decoder.readouts]]
+name = "escape"
+cell_types = ["DNp01"]
+full_rate_hz = 80.0
+
+[[decoder.readouts]]
+name = "escape_left"
+cell_types = ["DNp01"]
+side = "left"
+full_rate_hz = 80.0
+
+[[decoder.readouts]]
+name = "escape_right"
+cell_types = ["DNp01"]
+side = "right"
+full_rate_hz = 80.0
+
+# DNp09 drives forward walking / freezing-to-walking transitions; DNa02 steers.
+[[decoder.readouts]]
+name = "forward"
+cell_types = ["DNp09"]
+full_rate_hz = 50.0
+
+[[decoder.readouts]]
+name = "turn_left"
+cell_types = ["DNa02"]
+side = "left"
+full_rate_hz = 45.0
+
+[[decoder.readouts]]
+name = "turn_right"
+cell_types = ["DNa02"]
+side = "right"
+full_rate_hz = 45.0
+
+[decoder]
+# The rate read per frame covers only 10 ms of brain time, so it is quantised;
+# this smoothing is what turns it into a usable estimate (0.8 ~ 5 frames).
+smoothing = 0.8
+escape_on = 0.45
+escape_off = 0.2
+forage_on = 0.3
+forage_off = 0.12
+min_dwell_s = 0.2
+escape_hold_s = 1.0
+turn_gain = 1.4
+forward_gain = 1.0
+
+[robot]
+link = "print"               # print | udp | null
+host = "192.168.4.1"
+port = 8888
+send_hz = 30.0
+send_joint_angles = false
+stride_deg = 22.0
+lift_deg = 18.0
+base_step_hz = 1.6
+escape_step_hz = 3.2
+
+[viz]
+enabled = true
+width = 900
+height = 700
+projection = "xz"            # the camera never rotates; pick the plane here
+dot_size = 1
+highlight_dot_size = 3
+trail = 0.78
+full_rate_hz = 80.0
+max_points = 60000
+show_camera = true

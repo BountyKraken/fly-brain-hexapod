@@ -1,0 +1,210 @@
+# fly-brain-hexapod
+
+A real-time spiking brain built from the *Drosophila* [FlyWire](https://flywire.ai)
+connectome, wired to a webcam on one end and a hexapod on the other.
+
+A person leaning into the camera drives the looming-detector neurons (LC4,
+LPLC2), which drive the giant fibre (DNp01), which the decoder reads as **escape**.
+A green object drives the sugar pathway, which drives the steering and
+forward-walking descending neurons, which comes out as **forage**. Nothing in
+between is hand-written: the signal goes through the real wiring diagram,
+139,000 neurons and ~50 million synapses of it, simulated as leaky
+integrate-and-fire neurons at a 0.1 ms timestep.
+
+```
+camera ─▶ percepts ─▶ Poisson drive ─▶ [ connectome LIF ] ─▶ DN rates ─▶ gait ─▶ servos
+                                              ▲
+                                       FlyWire release 783
+```
+
+**Status: runs end to end, on real data and on a synthetic stand-in brain.** It
+is not validated against fly behaviour and is not a claim about how flies work —
+see [limitations](#limitations).
+
+---
+
+## Quick start
+
+```bash
+git clone https://github.com/BountyKraken/fly-brain-hexapod
+cd fly-brain-hexapod
+python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -e ".[vision]"
+
+flybrain demo --frames 300 --window       # scripted percepts, no camera, no data needed
+```
+
+`demo` runs the whole pipeline against a synthetic connectome and a scripted
+scene (empty → food left → food right → threat → empty), so you can watch the
+behaviour switch before downloading 10 GB of anything.
+
+With a camera:
+
+```bash
+flybrain run                      # camera -> brain -> printed motor commands
+flybrain run --no-window          # headless, same thing
+```
+
+With the real connectome — download it once ([docs/data.md](docs/data.md)), then:
+
+```bash
+flybrain build --raw data/raw --out data/cache/flywire_783.npz
+flybrain inspect                  # check every configured population matched neurons
+flybrain run
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `flybrain run` | Camera → brain → robot, with the live brain view |
+| `flybrain demo` | Same loop, scripted percepts, no camera |
+| `flybrain build` | FlyWire tables → packed `.npz` cache |
+| `flybrain inspect` | What is in a connectome, and what the config matches |
+| `flybrain bench` | Throughput, memory and real-time factor |
+
+Every config value can be overridden on the command line:
+
+```bash
+flybrain run -s lif.dt_ms=0.2 -s runtime.max_brain_ms_per_frame=20 -s robot.link=udp
+```
+
+## How it works
+
+Full diagram and module map in [docs/architecture.md](docs/architecture.md).
+
+**Connectome → cache.** `flybrain build` streams the FlyWire connection table
+(22M rows), collapses the per-neuropil rows into neuron pairs, drops pairs below
+5 synapses, assigns each neuron a sign from its predicted transmitter (GABA and
+glutamate inhibitory, per Shiu et al.), and packs the result into
+presynaptic-major CSR with int32 indices and fp16 weights. 50M synapses come to
+about 300 MB, which is the point: it has to sit on a 6 GB laptop GPU next to
+OpenCV.
+
+**The engine.** Leaky integrate-and-fire with the published parameters
+(−52 mV rest, −45 mV threshold, τ_m 20 ms, τ_s 5 ms, 2.2 ms refractory, 1.8 ms
+delay, 0.275 mV per synapse — every one cited in [docs/model.md](docs/model.md)).
+Integration uses exact exponential decay, axonal delay is a ring buffer of spike
+masks, and synaptic routing gathers only the CSR rows of neurons that actually
+spiked — at 0.1 ms steps roughly a hundred of 139,000 neurons fire per step, so
+a full sparse mat-vec would be ~99.9% multiplications by zero. That reference
+mat-vec is still in the code and the tests assert the two agree.
+
+**Sensory injection.** Percept channels (`threat_left`, `food_right`, …) drive
+named populations with Poisson input. Populations are declared in the config by
+cell type, class and side, resolved at startup, and **reported** — a cell type
+that matches zero neurons is printed at launch instead of producing a brain that
+mysteriously never moves.
+
+**Motor decoding.** Descending-neuron populations are smoothed into rates and run
+through a small state machine with separate on/off thresholds, a minimum dwell
+time and a post-escape hold. Without hysteresis the rates cross any single
+threshold several times a second and the robot just vibrates.
+
+**Legs.** A tripod gait with differential stride: a turn lengthens the stride on
+the outside legs and shortens or reverses it on the inside, which spins the body
+even at zero forward drive. Output is 18 joint angles, as deflection from
+neutral, sent as JSON over UDP (see [docs/hardware.md](docs/hardware.md)).
+
+**The view.** A fixed orthographic projection of the real neuron positions —
+the camera never rotates, on purpose — with one pixel per neuron, three for the
+wired populations. Grey is rest, red is threat and escape, green is food and
+foraging.
+
+## Performance
+
+Brain time and wall time are tracked separately; `flybrain bench` reports the
+real-time factor it actually achieves rather than claiming real time.
+
+```bash
+flybrain bench --frames 120 --json bench.json
+```
+
+One frame simulates `runtime.max_brain_ms_per_frame` of brain time (default
+10 ms). True real time at 30 FPS would be 33.3 ms per frame, which the full
+connectome does not reach on a 3060 Laptop. If you need more, in order: raise
+`lif.dt_ms` to 0.2–0.5 (the integrator is unconditionally stable), lower the
+brain-time budget, cut `viz.max_points`, or rebuild the cache with a higher
+`--min-syn-count`.
+
+## Configuration
+
+One TOML file, [`configs/default.toml`](configs/default.toml), typed by
+[`config.py`](src/flybrain/config.py). Unknown keys are an error, not a shrug.
+The interesting sections:
+
+```toml
+[[injection.groups]]          # percept channel -> population
+name = "looming_left"
+cell_types = ["LC4", "LPLC2"]
+side = "left"
+driver = "threat_left"
+max_rate_hz = 150.0
+
+[[decoder.readouts]]          # population -> motor channel
+name = "escape"
+cell_types = ["DNp01"]        # the giant fibre
+full_rate_hz = 80.0
+```
+
+## Limitations
+
+Stated plainly, because this is the kind of project that invites overclaiming:
+
+* **It is not a fly.** It is a wiring diagram with a point-neuron model on top,
+  driven by a webcam. No learning, no neuromodulation, no internal state beyond
+  membrane voltage and conductance, no background activity — with no sensory
+  input the network is completely silent, which no real brain is.
+* **The legs are not modelled.** A fly's legs are run by the ventral nerve cord,
+  which is not in this connectome. Descending rates are turned into a tripod gait
+  by about fifty lines of Python.
+* **"Green means food" is made up.** A fly has no colour-driven foraging pathway
+  of this kind. It is in here because a webcam can find green blobs on a CPU
+  while the brain eats the GPU.
+* **Sugar GRNs need manual root IDs.** "Sugar GRN" is not a FlyWire annotation;
+  Shiu et al. derived that population by clustering. See
+  [docs/data.md](docs/data.md).
+* **Two model details are unverified** against the primary methods — the Poisson
+  input weight and the refractory handling of driven neurons. Both are flagged
+  in [docs/model.md](docs/model.md) rather than quietly presented as published.
+* **Not real time on the full connectome** on a 6 GB laptop GPU. The benchmark
+  says what it does manage.
+* **Nothing here is validated against behaviour.** Shiu et al. validated their
+  model against real flies for taste and grooming. This does not.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest                 # 87 tests, CPU only, no data required
+ruff check . && ruff format --check .
+mypy
+```
+
+Tests cover the integrator against its analytic solution, the delay line to the
+exact step, refractory timing, the two routers against each other, the FlyWire
+converter end to end on fixture tables, decoder hysteresis, gait phasing, the UDP
+packet over a loopback socket, and the full loop's behaviour (threat → escape,
+food → forage with the correct turn direction, threat suppressing foraging).
+
+## Credits and licence
+
+Code: MIT. **Data: not included.** The FlyWire connectome is distributed by the
+FlyWire Consortium / Princeton University under CC BY 4.0 and carries its own
+citation requirements:
+
+* Dorkenwald, S. et al. (2024). Neuronal wiring diagram of an adult brain.
+  *Nature* **634**, 124–138.
+* Schlegel, P. et al. (2024). Whole-brain annotation and multi-connectome cell
+  typing of *Drosophila*. *Nature* **634**, 139–152.
+* Shiu, P. K. et al. (2024). A *Drosophila* computational brain model reveals
+  sensorimotor processing. *Nature* **634**, 210–219. — the LIF model this
+  implements.
+
+## Docs
+
+* [docs/architecture.md](docs/architecture.md) — how the pieces fit, and why
+* [docs/model.md](docs/model.md) — every parameter with its citation, and what is unverified
+* [docs/data.md](docs/data.md) — downloading and converting the connectome
+* [docs/hardware.md](docs/hardware.md) — VRAM budget, servo wiring, wire protocol
+* [firmware/esp32s3_hexapod](firmware/esp32s3_hexapod) — the robot end
