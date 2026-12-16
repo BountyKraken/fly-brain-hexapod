@@ -1,0 +1,33 @@
+# Connectome data: huge, licensed CC-BY, never committed
+data/raw/
+data/cache/
+*.feather
+*.parquet
+*.csv.gz
+*.npz
+!tests/fixtures/*.npz
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+
+# Captures and benchmark output
+out/
+*.mp4
+*.gif
+bench_*.json
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

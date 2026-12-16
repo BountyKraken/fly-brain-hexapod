@@ -1,0 +1,260 @@
+"""End-to-end tests: config, the visualiser, the loop, and the CLI."""
+
+from __future__ import annotations
+
+import itertools
+import json
+
+import numpy as np
+import pytest
+
+from flybrain.cli.main import build_parser, main
+from flybrain.config import Config, ConfigError, apply_overrides, load_config
+from flybrain.control import Behaviour
+from flybrain.runtime import BrainRuntime
+from flybrain.vision import Percept, ScriptedVision
+
+# -- config -----------------------------------------------------------------------
+
+
+def test_shipped_default_config_loads_and_matches_the_dataclasses():
+    cfg = load_config("configs/default.toml")
+    assert cfg.lif.w_syn_mv == 0.275
+    assert cfg.lif.v_threshold_mv == -45.0
+    assert cfg.delay_steps == 18
+    assert cfg.refractory_steps == 22
+    assert len(cfg.injection.groups) == 4
+    assert {r.name for r in cfg.decoder.readouts} >= {"escape", "forward", "turn_left"}
+
+
+def test_substeps_follow_the_brain_time_budget():
+    cfg = Config()
+    cfg.runtime.max_brain_ms_per_frame = 33.3
+    assert cfg.substeps_per_frame == 333
+    cfg.lif.dt_ms = 0.5
+    assert cfg.substeps_per_frame == 67
+
+
+def test_unknown_config_key_is_rejected_with_the_valid_ones(tmp_path):
+    bad = tmp_path / "bad.toml"
+    bad.write_text("[lif]\nw_syn_mvv = 0.3\n", encoding="utf-8")
+    with pytest.raises(ConfigError) as exc:
+        load_config(bad)
+    assert "unknown key" in str(exc.value)
+    assert "w_syn_mv" in str(exc.value)
+
+
+def test_missing_config_file_is_reported():
+    with pytest.raises(ConfigError, match="not found"):
+        load_config("configs/does-not-exist.toml")
+
+
+def test_overrides_coerce_to_the_field_type():
+    cfg = apply_overrides(
+        Config(),
+        [
+            "lif.dt_ms=0.25",
+            "runtime.seed=7",
+            "vision.enabled=false",
+            "robot.link=udp",
+            "runtime.target_fps=60",
+        ],
+    )
+    assert cfg.lif.dt_ms == 0.25
+    assert cfg.runtime.seed == 7
+    assert cfg.vision.enabled is False
+    assert cfg.robot.link == "udp"
+    assert isinstance(cfg.runtime.target_fps, float)
+
+
+def test_bad_override_is_rejected():
+    with pytest.raises(ConfigError, match="no key"):
+        apply_overrides(Config(), ["lif.nope=1"])
+    with pytest.raises(ConfigError, match=r"section\.key=value"):
+        apply_overrides(Config(), ["lif.dt_ms"])
+
+
+# -- visualiser -----------------------------------------------------------------------
+
+
+def test_brain_view_renders_without_a_display(small_brain, small_config):
+    pytest.importorskip("cv2")
+    from flybrain.viz import BrainView
+
+    small_config.viz.width = 320
+    small_config.viz.height = 240
+    threat = np.arange(8, dtype=np.int64)
+    view = BrainView(small_brain, small_config.viz, threat_indices=threat)
+    rates = np.zeros(small_brain.n_neurons, dtype=np.float32)
+    rates[threat] = 120.0
+    frame = view.render(rates, percept=Percept(threat=1.0), command=None, hud={"frame": "1"})
+    assert frame.shape == (240, 320, 3)
+    assert frame.dtype == np.uint8
+    # The threat population is red: more red than green where it is drawn.
+    ys, xs = view.pixel_xy[:8, 1], view.pixel_xy[:8, 0]
+    patch = frame[ys, xs].astype(np.int32)
+    assert patch[:, 2].mean() > patch[:, 1].mean()
+
+
+def test_brain_view_subsamples_but_keeps_named_populations(small_brain, small_config):
+    pytest.importorskip("cv2")
+    from flybrain.viz import BrainView
+
+    small_config.viz.max_points = 64
+    forced = np.arange(small_brain.n_neurons - 8, small_brain.n_neurons, dtype=np.int64)
+    view = BrainView(small_brain, small_config.viz, food_indices=forced)
+    assert view.visible.size <= 64 + forced.size
+    assert set(forced.tolist()) <= set(view.visible.tolist())
+
+
+# -- the loop -------------------------------------------------------------------------------
+
+
+class _Fixed:
+    """A percept source stuck on one scene."""
+
+    description = "fixed"
+
+    def __init__(self, percept: Percept) -> None:
+        self.percept = percept
+
+    def start(self) -> None:
+        return None
+
+    def stop(self) -> None:
+        return None
+
+    def latest(self) -> Percept:
+        return self.percept
+
+
+def _runtime(cfg, percept: Percept) -> BrainRuntime:
+    return BrainRuntime(cfg, vision=_Fixed(percept), enable_viz=False, log=lambda *_: None)
+
+
+@pytest.mark.slow
+def test_threat_produces_escape_and_food_produces_foraging(small_config):
+    small_config.runtime.max_brain_ms_per_frame = 10.0
+
+    with _runtime(small_config, Percept(threat=1.0, loom=1.0, threat_offset=0.0)) as rt:
+        behaviours = [rt.step(dt=1 / 30).behaviour for _ in range(40)]
+    assert behaviours[-1] == Behaviour.ESCAPE.value
+
+    with _runtime(small_config, Percept(food=1.0, food_offset=-0.8)) as rt:
+        for _ in range(40):
+            report = rt.step(dt=1 / 30)
+        assert report.behaviour == Behaviour.FORAGE.value
+        assert rt.decoder.command.turn < 0  # turning toward food on the left
+
+    with _runtime(small_config, Percept()) as rt:
+        behaviours = [rt.step(dt=1 / 30).behaviour for _ in range(20)]
+    assert set(behaviours) == {Behaviour.IDLE.value}
+
+
+@pytest.mark.slow
+def test_threat_suppresses_foraging(small_config):
+    scene = Percept(threat=1.0, loom=1.0, food=1.0, food_offset=0.5)
+    with _runtime(small_config, scene) as rt:
+        for _ in range(40):
+            rt.step(dt=1 / 30)
+        levels = rt.decoder.command.levels
+    assert levels["escape"] > 0.4
+    assert levels["forward"] < 0.2
+
+
+def test_frame_report_carries_timings(small_config):
+    with _runtime(small_config, Percept()) as rt:
+        report = rt.step(dt=1 / 30)
+    assert report.frame == 1
+    assert report.brain_ms == pytest.approx(small_config.runtime.max_brain_ms_per_frame)
+    assert report.wall_ms > 0
+    assert report.realtime_factor > 0
+
+
+def test_describe_lists_every_component(small_config):
+    with _runtime(small_config, Percept()) as rt:
+        text = rt.describe()
+    for needle in ("device", "connectome", "brain memory", "timestep", "robot link", "readouts"):
+        assert needle in text
+
+
+def test_run_stops_when_the_script_ends(small_config):
+    clock = itertools.count(0.0, 0.2).__next__
+    rt = BrainRuntime(
+        small_config,
+        vision=ScriptedVision(clock=clock, loop=False),
+        enable_viz=False,
+        log=lambda *_: None,
+    )
+    with rt:
+        reports = rt.run(max_frames=500)
+    assert 0 < len(reports) < 500
+    assert "frames" in rt.summarise(reports)
+
+
+def test_summarise_handles_an_empty_run(small_config):
+    with _runtime(small_config, Percept()) as rt:
+        assert rt.summarise([]) == "no frames"
+
+
+# -- CLI ---------------------------------------------------------------------------------------
+
+
+def test_parser_exposes_every_command():
+    parser = build_parser()
+    for command in ("run", "demo", "build", "inspect", "bench"):
+        assert parser.parse_args([command]).command == command
+
+
+def test_version_flag(capsys):
+    assert main(["--version"]) == 0
+    assert "flybrain" in capsys.readouterr().out
+
+
+def test_no_command_prints_help(capsys):
+    assert main([]) == 1
+    assert "usage" in capsys.readouterr().out
+
+
+def test_inspect_json_reports_selections(capsys):
+    code = main(["inspect", "--synthetic", "--json", "-s", "connectome.synthetic.n_neurons=1024"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert payload["n_neurons"] == 1024
+    assert payload["injection"]["looming_left"]["neurons"] > 0
+    assert payload["readouts"]["escape"] > 0
+
+
+def test_inspect_cell_type_search(capsys):
+    assert main(["inspect", "--synthetic", "--cell-types", "LC*"]) == 0
+    out = capsys.readouterr().out
+    assert "LC4" in out and "LPLC2" not in out  # globs anchor at the start
+    assert main(["inspect", "--synthetic", "--cell-types", "*LC*"]) == 0
+    out = capsys.readouterr().out
+    assert "LC4" in out and "LPLC2" in out
+
+
+def test_bad_config_value_exits_cleanly(capsys):
+    assert main(["inspect", "-s", "lif.nope=1"]) == 2
+    assert "config error" in capsys.readouterr().err
+
+
+@pytest.mark.slow
+def test_demo_command_runs(capsys):
+    code = main(
+        [
+            "demo",
+            "--synthetic",
+            "--frames",
+            "12",
+            "--no-viz",
+            "-s",
+            "connectome.synthetic.n_neurons=1024",
+            "-s",
+            "robot.link=null",
+            "-s",
+            "runtime.max_brain_ms_per_frame=2.0",
+        ]
+    )
+    assert code == 0
+    assert "real-time factor" in capsys.readouterr().out

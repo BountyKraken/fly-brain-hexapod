@@ -1,0 +1,313 @@
+"""The vision thread and the percept it publishes.
+
+The camera runs on its own thread with a single-slot mailbox: the brain loop
+always reads the newest percept and never blocks on a frame grab, and a slow
+brain frame drops camera frames instead of building a queue of stale ones.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import threading
+import time
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+
+from ..config import VisionConfig
+from .detectors import Detection, FoodDetector, PersonDetector, require_cv2
+
+__all__ = ["Percept", "PerceptSource", "ScriptedVision", "VisionWorker"]
+
+
+@dataclass
+class Percept:
+    """What the eye currently believes about the world. All channels are 0..1."""
+
+    threat: float = 0.0
+    #: Rate of expansion of the threat's image: the looming cue.
+    loom: float = 0.0
+    #: -1 fully left, +1 fully right.
+    threat_offset: float = 0.0
+    food: float = 0.0
+    food_offset: float = 0.0
+    frame_index: int = 0
+    ts: float = 0.0
+    camera_fps: float = 0.0
+    person_box: tuple[float, float, float, float] | None = None
+    food_box: tuple[float, float, float, float] | None = None
+    #: BGR frame as captured (already resized / flipped). May be None.
+    frame: np.ndarray | None = field(default=None, repr=False)
+
+    def channel(self, name: str) -> float:
+        """Value of a named drive channel.
+
+        ``*_left`` / ``*_right`` split a channel by the detection's horizontal
+        offset, so a centred object drives both hemispheres equally and the sum
+        is conserved.
+        """
+        if name == "tonic":
+            return 1.0
+        if name in {"threat", "loom", "food"}:
+            return float(getattr(self, name))
+        for base, offset in (("threat", self.threat_offset), ("food", self.food_offset)):
+            value = float(getattr(self, base))
+            if name == f"{base}_left":
+                return value * (1.0 - offset) * 0.5
+            if name == f"{base}_right":
+                return value * (1.0 + offset) * 0.5
+        raise KeyError(
+            f"unknown percept channel {name!r}; valid: tonic, threat, threat_left, "
+            "threat_right, loom, food, food_left, food_right"
+        )
+
+    def smoothed(self, previous: Percept, alpha: float) -> Percept:
+        """Blend with the previous percept (alpha = weight of the old value)."""
+        if alpha <= 0.0:
+            return self
+        a = min(max(alpha, 0.0), 0.99)
+        return replace(
+            self,
+            threat=previous.threat * a + self.threat * (1 - a),
+            loom=previous.loom * a + self.loom * (1 - a),
+            threat_offset=previous.threat_offset * a + self.threat_offset * (1 - a),
+            food=previous.food * a + self.food * (1 - a),
+            food_offset=previous.food_offset * a + self.food_offset * (1 - a),
+        )
+
+
+class PerceptSource:
+    """Interface the runtime expects of anything that produces percepts."""
+
+    def start(self) -> None:  # pragma: no cover - trivial
+        return None
+
+    def latest(self) -> Percept:  # pragma: no cover - abstract
+        raise NotImplementedError
+
+    def stop(self) -> None:  # pragma: no cover - trivial
+        return None
+
+    @property
+    def description(self) -> str:  # pragma: no cover - trivial
+        return type(self).__name__
+
+
+class ScriptedVision(PerceptSource):
+    """Percepts from a script instead of a camera.
+
+    Used by ``flybrain demo`` and the tests: it exercises the whole
+    percept -> brain -> gait path with no hardware, and it is deterministic, so a
+    behavioural regression shows up as a test failure rather than a vibe.
+    """
+
+    #: (duration_s, threat, loom, threat_offset, food, food_offset)
+    DEFAULT_SCRIPT: tuple[tuple[float, float, float, float, float, float], ...] = (
+        (1.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        (2.0, 0.0, 0.0, 0.0, 0.9, -0.6),
+        (2.0, 0.0, 0.0, 0.0, 0.9, 0.6),
+        (1.5, 1.0, 1.0, 0.1, 0.9, 0.6),
+        (1.5, 0.0, 0.0, 0.0, 0.0, 0.0),
+    )
+
+    def __init__(
+        self,
+        script: tuple[tuple[float, float, float, float, float, float], ...] | None = None,
+        *,
+        clock=time.perf_counter,
+        loop: bool = True,
+    ) -> None:
+        self.script = script or self.DEFAULT_SCRIPT
+        self.clock = clock
+        self.loop = loop
+        self._t0: float | None = None
+        self._index = 0
+        self.total_s = sum(step[0] for step in self.script)
+
+    @property
+    def description(self) -> str:
+        return f"scripted ({len(self.script)} phases, {self.total_s:.1f}s)"
+
+    @property
+    def finished(self) -> bool:
+        if self.loop or self._t0 is None:
+            return False
+        return self.clock() - self._t0 >= self.total_s
+
+    def latest(self) -> Percept:
+        now = self.clock()
+        if self._t0 is None:
+            self._t0 = now
+        elapsed = now - self._t0
+        if self.loop and self.total_s > 0:
+            elapsed = elapsed % self.total_s
+        acc = 0.0
+        step = self.script[-1]
+        for candidate in self.script:
+            acc += candidate[0]
+            if elapsed < acc:
+                step = candidate
+                break
+        _, threat, loom, t_off, food, f_off = step
+        self._index += 1
+        return Percept(
+            threat=threat,
+            loom=loom,
+            threat_offset=t_off,
+            food=food,
+            food_offset=f_off,
+            frame_index=self._index,
+            ts=now,
+        )
+
+
+class VisionWorker(PerceptSource):
+    """Threaded camera capture and detection."""
+
+    def __init__(self, cfg: VisionConfig | None = None) -> None:
+        self.cfg = cfg or VisionConfig()
+        self._lock = threading.Lock()
+        self._percept = Percept()
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self.error: str | None = None
+        self._frames = 0
+        self._fps = 0.0
+        self._capture = None
+
+    @property
+    def description(self) -> str:
+        return (
+            f"camera {self.cfg.camera_index} @ {self.cfg.width}x{self.cfg.height}, "
+            f"person={self.cfg.person.backend}"
+        )
+
+    # -- lifecycle ---------------------------------------------------------------------
+
+    def open(self) -> None:
+        cv = require_cv2()
+        cap = cv.VideoCapture(self.cfg.camera_index)
+        if not cap.isOpened():
+            raise RuntimeError(
+                f"could not open camera {self.cfg.camera_index}. Close whatever else "
+                "is using it, or run `flybrain demo` for scripted percepts."
+            )
+        cap.set(cv.CAP_PROP_FRAME_WIDTH, self.cfg.width)
+        cap.set(cv.CAP_PROP_FRAME_HEIGHT, self.cfg.height)
+        cap.set(cv.CAP_PROP_FPS, self.cfg.fps)
+        # A 1-frame buffer keeps latency down; some backends ignore it.
+        with contextlib.suppress(Exception):  # pragma: no cover - backend dependent
+            cap.set(cv.CAP_PROP_BUFFERSIZE, 1)
+        self._capture = cap
+
+    def start(self) -> None:
+        if self._capture is None:
+            self.open()
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="flybrain-vision", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+        if self._capture is not None:
+            self._capture.release()
+            self._capture = None
+
+    def __enter__(self) -> VisionWorker:
+        self.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.stop()
+
+    # -- work ---------------------------------------------------------------------------
+
+    def latest(self) -> Percept:
+        with self._lock:
+            return self._percept
+
+    def _publish(self, percept: Percept) -> None:
+        with self._lock:
+            self._percept = percept
+
+    def _loop(self) -> None:
+        cv = require_cv2()
+        person = PersonDetector(self.cfg.person)
+        food = FoodDetector(self.cfg.food)
+        last = Percept()
+        t_fps = time.perf_counter()
+        frames_at_mark = 0
+
+        while not self._stop.is_set():
+            assert self._capture is not None
+            ok, frame = self._capture.read()
+            if not ok:
+                self.error = "camera read failed"
+                time.sleep(0.05)
+                continue
+            if self.cfg.flip_horizontal:
+                frame = cv.flip(frame, 1)
+            if self.cfg.process_width and frame.shape[1] > self.cfg.process_width:
+                scale = self.cfg.process_width / frame.shape[1]
+                frame = cv.resize(
+                    frame,
+                    (self.cfg.process_width, max(1, round(frame.shape[0] * scale))),
+                    interpolation=cv.INTER_AREA,
+                )
+
+            now = time.perf_counter()
+            self._frames += 1
+            if now - t_fps >= 0.5:
+                self._fps = (self._frames - frames_at_mark) / (now - t_fps)
+                frames_at_mark = self._frames
+                t_fps = now
+
+            person_det, loom = person.detect(frame, now)
+            food_det = food.detect(frame)
+            percept = _assemble(frame, person_det, food_det, loom, self._frames, now, self._fps)
+            self._publish(percept.smoothed(last, self.cfg.smoothing))
+            last = percept
+
+
+def _assemble(
+    frame: np.ndarray,
+    person_det: Detection | None,
+    food_det: Detection | None,
+    loom: float,
+    frame_index: int,
+    ts: float,
+    fps: float,
+) -> Percept:
+    threat = 0.0
+    threat_offset = 0.0
+    person_box = None
+    if person_det is not None:
+        # Presence alone is a weak threat; a looming image is a strong one.
+        threat = float(np.clip(0.35 * person_det.score + 0.65 * loom, 0.0, 1.0))
+        threat_offset = person_det.offset
+        person_box = (person_det.x, person_det.y, person_det.w, person_det.h)
+
+    food = 0.0
+    food_offset = 0.0
+    food_box = None
+    if food_det is not None:
+        food = food_det.score
+        food_offset = food_det.offset
+        food_box = (food_det.x, food_det.y, food_det.w, food_det.h)
+
+    return Percept(
+        threat=threat,
+        loom=loom,
+        threat_offset=threat_offset,
+        food=food,
+        food_offset=food_offset,
+        frame_index=frame_index,
+        ts=ts,
+        camera_fps=fps,
+        person_box=person_box,
+        food_box=food_box,
+        frame=frame,
+    )

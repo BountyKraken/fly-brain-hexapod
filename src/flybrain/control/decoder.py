@@ -1,0 +1,180 @@
+"""Descending-neuron firing rates -> a motor command.
+
+In the fly, the brain's only output to the legs is ~1,300 descending neurons
+through the neck connective, so this is where the model hands over: a few named
+DN populations, their smoothed firing rates, and a small state machine with
+hysteresis on top.
+
+Hysteresis matters. Raw rates cross any single threshold several times a second,
+and a robot that switches gait on every crossing just vibrates. Each behaviour
+has a separate on and off threshold plus a minimum dwell time, and escape, once
+triggered, holds for a fixed window the way a real escape response does.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+
+import numpy as np
+import torch
+
+from ..config import Config, DecoderConfig
+from ..connectome.registry import NeuronSelection, Registry
+from ..engine.lif import LIFNetwork
+
+__all__ = ["Behaviour", "MotorCommand", "MotorDecoder"]
+
+
+class Behaviour(str, Enum):
+    IDLE = "IDLE"
+    FORAGE = "FORAGE"
+    ESCAPE = "ESCAPE"
+
+
+@dataclass
+class MotorCommand:
+    """What the body should do. ``forward`` and ``turn`` are -1..1."""
+
+    behaviour: Behaviour = Behaviour.IDLE
+    forward: float = 0.0
+    turn: float = 0.0
+    #: Strength of the winning drive, 0..1; the gait uses it as a speed scale.
+    intensity: float = 0.0
+    #: Smoothed readout rates in Hz, by name.
+    rates_hz: dict[str, float] = field(default_factory=dict)
+    #: Normalised readout levels, 0..1.
+    levels: dict[str, float] = field(default_factory=dict)
+    t: float = 0.0
+
+    def as_dict(self) -> dict:
+        return {
+            "behaviour": self.behaviour.value,
+            "forward": round(self.forward, 4),
+            "turn": round(self.turn, 4),
+            "intensity": round(self.intensity, 4),
+            "rates_hz": {k: round(v, 2) for k, v in self.rates_hz.items()},
+        }
+
+
+class MotorDecoder:
+    """Turns DN population rates into a stable behavioural command."""
+
+    #: Readout names with a meaning the decoder understands. Anything else is
+    #: still reported (useful on the HUD) but does not steer the body.
+    ESCAPE_KEYS = ("escape",)
+    FORWARD_KEYS = ("forward", "walk")
+    TURN_LEFT_KEYS = ("turn_left", "steer_left")
+    TURN_RIGHT_KEYS = ("turn_right", "steer_right")
+    #: Optional: a left/right split of the escape drive, used to pick which way
+    #: to run. Without them the robot simply backs straight off.
+    ESCAPE_LEFT_KEYS = ("escape_left",)
+    ESCAPE_RIGHT_KEYS = ("escape_right",)
+
+    def __init__(self, cfg: Config | DecoderConfig, registry: Registry) -> None:
+        self.cfg = cfg.decoder if isinstance(cfg, Config) else cfg
+        self.registry = registry
+        self.selections: dict[str, NeuronSelection] = {}
+        self._index: dict[str, torch.Tensor] = {}
+        self._full_rate: dict[str, float] = {}
+        for readout in self.cfg.readouts:
+            sel = registry.for_readout(readout)
+            self.selections[readout.name] = sel
+            self._index[readout.name] = torch.from_numpy(sel.indices)
+            self._full_rate[readout.name] = max(readout.full_rate_hz, 1e-6)
+
+        self.smoothed: dict[str, float] = dict.fromkeys(self.selections, 0.0)
+        self.behaviour = Behaviour.IDLE
+        self._since_switch = 0.0
+        self._escape_timer = 0.0
+        self.command = MotorCommand()
+
+    # -- setup -------------------------------------------------------------------
+
+    def to_device(self, device: torch.device | str) -> None:
+        self._index = {k: v.to(device) for k, v in self._index.items()}
+
+    @property
+    def index_map(self) -> dict[str, torch.Tensor]:
+        return self._index
+
+    def report(self) -> str:
+        return self.registry.report(list(self.selections.values()))
+
+    # -- per-frame ---------------------------------------------------------------
+
+    def read_rates(self, net: LIFNetwork, window_ms: float) -> dict[str, float]:
+        return net.population_rates(self._index, window_ms)
+
+    def update(self, rates_hz: dict[str, float], dt: float, t: float = 0.0) -> MotorCommand:
+        """Advance the decoder by one frame."""
+        a = float(np.clip(self.cfg.smoothing, 0.0, 0.99))
+        levels: dict[str, float] = {}
+        for name in self.selections:
+            raw = float(rates_hz.get(name, 0.0))
+            self.smoothed[name] = self.smoothed[name] * a + raw * (1 - a)
+            levels[name] = float(np.clip(self.smoothed[name] / self._full_rate[name], 0.0, 1.0))
+
+        escape = self._first(levels, self.ESCAPE_KEYS)
+        forward = self._first(levels, self.FORWARD_KEYS)
+        left = self._first(levels, self.TURN_LEFT_KEYS)
+        right = self._first(levels, self.TURN_RIGHT_KEYS)
+        forage = max(forward, left, right)
+
+        self._since_switch += dt
+        self._escape_timer = max(0.0, self._escape_timer - dt)
+
+        target = self._next_behaviour(escape, forage)
+        if target is not self.behaviour and self._since_switch >= self.cfg.min_dwell_s:
+            self.behaviour = target
+            self._since_switch = 0.0
+
+        turn = float(np.clip((right - left) * self.cfg.turn_gain, -1.0, 1.0))
+        if self.behaviour is Behaviour.ESCAPE:
+            # Escape: back off at full speed, veering away from the loudest side.
+            esc_left = self._first(levels, self.ESCAPE_LEFT_KEYS)
+            esc_right = self._first(levels, self.ESCAPE_RIGHT_KEYS)
+            away = float(np.clip((esc_left - esc_right) * self.cfg.turn_gain, -1.0, 1.0))
+            cmd = MotorCommand(
+                behaviour=Behaviour.ESCAPE,
+                forward=-1.0,
+                turn=away if (esc_left or esc_right) else -turn,
+                intensity=max(escape, 0.35),
+            )
+        elif self.behaviour is Behaviour.FORAGE:
+            cmd = MotorCommand(
+                behaviour=Behaviour.FORAGE,
+                forward=float(np.clip(forward * self.cfg.forward_gain, 0.0, 1.0)),
+                turn=turn,
+                intensity=forage,
+            )
+        else:
+            cmd = MotorCommand(behaviour=Behaviour.IDLE, forward=0.0, turn=0.0, intensity=0.0)
+
+        cmd.rates_hz = dict(self.smoothed)
+        cmd.levels = levels
+        cmd.t = t
+        self.command = cmd
+        return cmd
+
+    def _next_behaviour(self, escape: float, forage: float) -> Behaviour:
+        current = self.behaviour
+        if escape >= self.cfg.escape_on:
+            self._escape_timer = self.cfg.escape_hold_s
+            return Behaviour.ESCAPE
+        if current is Behaviour.ESCAPE and (
+            self._escape_timer > 0.0 or escape > self.cfg.escape_off
+        ):
+            return Behaviour.ESCAPE
+        if forage >= self.cfg.forage_on:
+            return Behaviour.FORAGE
+        if current is Behaviour.FORAGE and forage > self.cfg.forage_off:
+            return Behaviour.FORAGE
+        return Behaviour.IDLE
+
+    @staticmethod
+    def _first(levels: dict[str, float], keys: tuple[str, ...]) -> float:
+        for key in keys:
+            if key in levels:
+                return levels[key]
+        return 0.0
