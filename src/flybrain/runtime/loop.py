@@ -145,6 +145,7 @@ class BrainRuntime:
             f"delay         : {self.net.delay_steps} steps, "
             f"refractory {self.net.refractory_steps} steps",
             f"vision        : {self.vision.description}",
+            self._camera_list(),
             f"robot link    : {self.link.description}",
             f"injection     : {self.injection.n_driven} neurons driven",
             self.injection.report(),
@@ -152,6 +153,13 @@ class BrainRuntime:
             self.decoder.report(),
         ]
         return "\n".join(line for line in lines if line)
+
+    def _camera_list(self) -> str:
+        cameras = getattr(self.vision, "cameras", [])
+        if len(cameras) < 2:
+            return ""
+        names = ", ".join(c.label() for c in cameras)
+        return f"cameras       : {names}  (press c in the brain window to switch)"
 
     def start(self) -> None:
         self.vision.start()
@@ -296,6 +304,12 @@ class BrainRuntime:
                     key = cv2.waitKey(1) & 0xFF
                     if key in (27, ord("q")):
                         break
+                    if key == ord("c") and isinstance(self.vision, VisionWorker):
+                        label = self.vision.switch_camera()
+                        self.log(f"camera: {label or 'no other camera to switch to'}")
+                    if key == ord("b") and self.view is not None:
+                        vivid = self.view.toggle_vivid()
+                        self.log("colours: " + ("bright (outdoor)" if vivid else "indoor"))
                     if cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                         break
                 if isinstance(self.vision, ScriptedVision) and self.vision.finished:

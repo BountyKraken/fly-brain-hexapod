@@ -54,7 +54,12 @@ cuda_graphs = true
 
 [vision]
 enabled = true
-camera_index = 0
+# -1 = auto: a built-in or USB webcam, ahead of virtual cameras (a phone over
+# Phone Link, OBS, DroidCam). The run lists every camera at start; press c in the
+# brain window to switch. Set a number, or camera_name = "part of the name", to
+# pin one.
+camera_index = -1
+camera_name = ""
 width = 640
 height = 480
 process_width = 320
@@ -214,7 +219,10 @@ height = 700
 projection = "xy"            # frontal view; the camera never rotates
 style = "anatomical"         # grey at rest, green = food path, red = threat path
 rest_level = 0.4
-glow = 0.9
+glow = 1.6                   # halo over active regions; 0.9 was the indoor look
+active_gain = 2.2            # active red/green pushed to full colour (1 = plain)
+glow_sensitivity = 16.0      # how few active neurons light a region (was 6)
+                             # b in the brain window: back to the indoor look
 pathway_hops = 2
 dot_size = 1
 highlight_dot_size = 3

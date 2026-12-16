@@ -172,7 +172,13 @@ class FoodDetectorConfig:
 @dataclass
 class VisionConfig:
     enabled: bool = True
-    camera_index: int = 0
+    #: -1 = auto: the built-in or USB webcam, ahead of virtual cameras such as a
+    #: phone over Phone Link. A number opens that camera (OpenCV's MSMF order on
+    #: Windows, listed when the run starts).
+    camera_index: int = -1
+    #: Open the camera whose name contains this (case-insensitive); overrides
+    #: camera_index. Empty = not used.
+    camera_name: str = ""
     width: int = 640
     height: int = 480
     fps: int = 30
@@ -278,7 +284,16 @@ class VizConfig:
     #: dense neuropils read as lighter grey and the brain's shape shows at rest.
     rest_level: float = 0.4
     #: Strength of the regional glow under active neurons (0 turns it off).
-    glow: float = 0.9
+    glow: float = 1.6
+    #: How hard an active neuron's red or green is pushed (1 = its plain colour).
+    #: Above 1, moderately active neurons already reach full colour and the grey
+    #: under them is pulled out, so active regions stay vivid in bright light.
+    active_gain: float = 2.2
+    #: How quickly active neurons fill their region's glow (the original look
+    #: used 6). Higher lights a region from fewer active neurons; the curve
+    #: saturates, so it never blows out. Press b in the brain window to switch
+    #: between these values and the original indoor look.
+    glow_sensitivity: float = 16.0
     #: Synaptic hops out from the injected populations used to decide which
     #: neurons count as food or threat pathway.
     pathway_hops: int = 2
