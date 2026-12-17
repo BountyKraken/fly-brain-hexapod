@@ -15,7 +15,8 @@ Run it from the repo, with the repo's own environment (the one that already runs
 Output, both gitignored:
 
     dist\\FlyBrain\\      the unpacked app (zip this folder instead, if a single
-                         2 GB exe is a problem for the way you send it)
+                         2 GB exe is a problem for the way you send it; the
+                         other PC unzips it and double-clicks FlyBrain.cmd)
     dist\\FlyBrain.exe   the one file to send
 
 Why not PyInstaller: a one-file PyInstaller build unpacks all of CUDA PyTorch to
@@ -169,6 +170,30 @@ def copy_app(stage: Path) -> int:
         if (REPO / name).is_file():
             total += copy_file(REPO / name, stage / "app" / name)
     return total
+
+
+#: Starts the unpacked app (dist\\FlyBrain\\, when it is zipped and sent instead of
+#: the exe) the way FlyBrain.exe starts its own copy: Python in app\\, where the
+#: config and the brain data are, with the user's folder kept for relative paths.
+START_CMD = r"""@echo off
+setlocal
+set "FLYBRAIN_USER_CWD=%CD%"
+set "PYTHONUNBUFFERED=1"
+cd /d "%~dp0app"
+if "%~1"=="" (
+  echo FlyBrain: run. Press q or Esc in the brain window to stop.
+  "%~dp0python\python.exe" -I -u -m flybrain run
+  pause
+) else (
+  "%~dp0python\python.exe" -I -u -m flybrain %*
+)
+"""
+
+
+def write_start_cmd(stage: Path) -> int:
+    path = stage / "FlyBrain.cmd"
+    path.write_bytes(START_CMD.replace("\n", "\r\n").encode("ascii"))
+    return path.stat().st_size
 
 
 def precompile(stage: Path) -> None:
@@ -331,7 +356,7 @@ def main() -> int:
         sizes = {
             "python": copy_python(STAGE),
             "packages": copy_packages(STAGE, dists),
-            "app + brain data": copy_app(STAGE),
+            "app + brain data": copy_app(STAGE) + write_start_cmd(STAGE),
         }
         for what, size in sizes.items():
             print(f"  {what:<17} {size / 1e9:5.2f} GB")

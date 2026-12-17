@@ -123,6 +123,9 @@ class BrainRuntime:
         #: because it depends on the connectome and on the tonic rate.
         self._quiet_rate_hz = 0.0
         self._quiet_seen = False
+        #: True from rest until the first idle window has passed with nothing but
+        #: the tonic drive on; see _idle_reset.
+        self._quiet_settling = True
 
     # -- wiring helpers ------------------------------------------------------------
 
@@ -287,6 +290,7 @@ class BrainRuntime:
             for b in self.injection.bindings
         ):
             self._undriven_ms = 0.0
+            self._quiet_settling = False  # an input since rest: no longer just tonic
             return False
         self._undriven_ms += stats.brain_ms
         mean_hz = (
@@ -295,29 +299,58 @@ class BrainRuntime:
             else 0.0
         )
         # The quiet level: what the brain does with nothing but the tonic drive.
-        # It follows the rate down quickly and up slowly, so a runaway cannot
-        # drag it up with it, and the first undriven frame seeds it.
-        if not self._quiet_seen:
-            self._quiet_rate_hz = mean_hz
+        # Until the first idle window has passed since rest (start-up or a reset)
+        # with no input at all, nothing but the tonic drive can have made any of
+        # this activity, so the level just keeps the highest rate seen: the brain
+        # is still waking up from rest, and seeding from that first, quiet frame
+        # would make the normal tonic rate look like a runaway a moment later.
+        # After that it follows the rate down quickly, and up slowly, and up only
+        # once a whole idle window has passed since the last input: in the window
+        # right after an input, a lock-on the input left behind is exactly what
+        # is being looked for, and letting the level climb toward it would hide
+        # it (30 frames at 0.05 a frame take in 78% of any step).
+        if self._quiet_settling:
+            self._quiet_rate_hz = max(self._quiet_rate_hz, mean_hz)
             self._quiet_seen = True
-        else:
-            a = 0.2 if mean_hz < self._quiet_rate_hz else 0.05
-            self._quiet_rate_hz += (mean_hz - self._quiet_rate_hz) * a
+            self._quiet_settling = self._undriven_ms < rt.idle_reset_ms
+        elif self._quiet_seen:
+            if mean_hz < self._quiet_rate_hz:
+                self._quiet_rate_hz += (mean_hz - self._quiet_rate_hz) * 0.2
+            elif self._undriven_ms - stats.brain_ms >= rt.idle_reset_ms:
+                self._quiet_rate_hz += (mean_hz - self._quiet_rate_hz) * 0.05
         if rt.idle_reset_ms <= 0 or self._undriven_ms < rt.idle_reset_ms or stats.brain_ms <= 0:
             return False
-        if mean_hz <= max(rt.idle_reset_hz, self._quiet_rate_hz * rt.idle_reset_ratio):
+        # Two ways a brain with nothing driving it is not at rest: the whole brain
+        # far busier than the tonic drive makes it, or the descending neurons
+        # still calling for escape or approach (a loop that can be quiet overall:
+        # on FlyWire 783 a light leaves the light DNs at 10-20 Hz for good).
+        # With no quiet level measured yet (an input was there from the start),
+        # anything above idle_reset_hz counts: a reset then only costs a return
+        # to rest, after which the level is measured properly.
+        floor = self._quiet_rate_hz * rt.idle_reset_ratio if self._quiet_seen else 0.0
+        runaway = mean_hz > max(rt.idle_reset_hz, floor)
+        acting = self.decoder.calling_for_action()
+        if not (runaway or acting):
             return False
         clock = self.net.brain_time_ms
         self.net.reset_state()
         self.net.brain_time_ms = clock  # brain time keeps running across a reset
         self.resets += 1
+        why = (
+            f"still firing at {mean_hz:.2f} Hz/neuron (quiet level {self._quiet_rate_hz:.2f})"
+            if runaway
+            else f"still calling for {self.decoder.behaviour.value} on its own"
+        )
         self.log(
-            f"frame {self.frame}: brain still firing at {mean_hz:.2f} Hz/neuron "
-            f"(quiet level {self._quiet_rate_hz:.2f}) {self._undriven_ms:.0f} ms after the "
+            f"frame {self.frame}: brain {why} {self._undriven_ms:.0f} ms after the "
             f"last input; reset to rest (reset #{self.resets})"
         )
         self._quiet_rate_hz = 0.0
         self._quiet_seen = False
+        self._quiet_settling = True
+        # A full idle window again before the next one: the readouts are smoothed
+        # and take a few frames to fall after the reset.
+        self._undriven_ms = 0.0
         return True
 
     def _hud(self, stats, sim_ms: float) -> dict[str, str]:
@@ -330,6 +363,8 @@ class BrainRuntime:
             "synapses": f"{stats.routed_edges:,} routed",
             "device": str(self.device),
             **({"resets": str(self.resets)} if self.resets else {}),
+            # A camera that stopped or was lost: say so where it is seen.
+            **({"camera": error} if (error := getattr(self.vision, "error", None)) else {}),
         }
 
     # -- the loop ----------------------------------------------------------------------------
@@ -366,6 +401,8 @@ class BrainRuntime:
                 if show and cv2 is not None and getattr(self, "frame_image", None) is not None:
                     cv2.imshow(window, self.frame_image)
                     key = cv2.waitKey(1) & 0xFF
+                    if ord("A") <= key <= ord("Z"):
+                        key += 32  # Caps Lock or Shift: Q, C, B, F work too
                     if key in (27, ord("q")):
                         break
                     if key == ord("c") and isinstance(self.vision, VisionWorker):

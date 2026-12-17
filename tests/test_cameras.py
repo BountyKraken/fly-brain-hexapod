@@ -86,6 +86,8 @@ class _FakeCapture:
 
     working: set[int] = set()
     block_s = 0.0
+    #: Every read fails (the camera stopped delivering) while this is set.
+    failing = False
     alive: list[_FakeCapture] = []
 
     def __init__(self, index, api=0):
@@ -108,6 +110,9 @@ class _FakeCapture:
         assert not self.released, "read on a released camera"
         if self.block_s:
             time.sleep(self.block_s)
+        if self.failing:
+            time.sleep(0.01)
+            return False, None
         return self.opened, np.zeros((48, 64, 3), np.uint8)
 
     def release(self):
@@ -139,6 +144,7 @@ def fake_cameras(monkeypatch):
     monkeypatch.setattr(pipeline, "FoodDetector", lambda cfg: _NoDetector())
     _FakeCapture.working = {0, 2, 3}
     _FakeCapture.block_s = 0.0
+    _FakeCapture.failing = False
     _FakeCapture.alive = []
     return pipeline
 
@@ -209,6 +215,39 @@ def test_a_stuck_read_does_not_leave_two_readers(fake_cameras):
         assert label == USB.label()
         time.sleep(3.5)  # the stuck read returns and its thread exits
         assert old.released
+        assert len(_vision_threads()) == 1
+    finally:
+        worker.stop()
+
+
+def test_a_camera_that_stops_delivering_drops_its_percept_and_c_reopens_it(
+    fake_cameras, monkeypatch
+):
+    """The only camera (a phone over Phone Link) stops sending frames: the last
+    percept must not keep driving the brain, and c must reopen that camera even
+    though there is no other one to switch to."""
+    import time
+
+    from flybrain.config import VisionConfig
+
+    monkeypatch.setattr(fake_cameras, "list_cameras", lambda: [PHONE])
+    worker = fake_cameras.VisionWorker(VisionConfig())
+    worker.start()
+    try:
+        assert worker.camera is PHONE
+        assert worker.switch_camera() == "no other camera to switch to"  # healthy
+        _FakeCapture.failing = True
+        time.sleep(0.1)
+        worker._publish(Percept(food=1.0, food_offset=0.5))  # the last thing seen
+        time.sleep(fake_cameras.STALL_S + 0.3)
+        assert worker.latest().food == 0.0
+        assert "stopped" in (worker.error or "")
+        _FakeCapture.failing = False
+        assert worker.switch_camera() == PHONE.label()
+        frames = worker._frames
+        time.sleep(0.2)
+        assert worker._frames > frames
+        assert worker.error is None
         assert len(_vision_threads()) == 1
     finally:
         worker.stop()

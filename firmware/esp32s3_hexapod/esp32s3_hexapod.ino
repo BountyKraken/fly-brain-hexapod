@@ -144,7 +144,8 @@ static void stepGait(float dt) {
     const float local = fmodf(gaitPhase + (LEG_IN_TRIPOD_A[leg] ? 0.0f : 0.5f), 1.0f);
     const bool swinging = local < 0.5f;
     const float side = LEG_IS_LEFT[leg] ? 1.0f : -1.0f;
-    float stride = cmd.fwd - cmd.turn * side * 0.9f;
+    // turn > 0 is a right turn: the left (outside) legs take the longer stride.
+    float stride = cmd.fwd + cmd.turn * side * 0.9f;
     stride = constrain(stride, -1.0f, 1.0f);
 
     const float sweep = cosf(2.0f * PI * local);

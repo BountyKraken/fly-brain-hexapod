@@ -227,6 +227,50 @@ def test_forage_turns_toward_the_louder_side(small_brain):
     assert cmd.turn > 0  # right
 
 
+def _sided_decoder(small_brain) -> MotorDecoder:
+    cfg = DecoderConfig(
+        readouts=[
+            Readout(name="escape", cell_types=["DNp01"], full_rate_hz=80.0),
+            Readout(name="escape_left", cell_types=["DNp01"], side="left", full_rate_hz=80.0),
+            Readout(name="escape_right", cell_types=["DNp01"], side="right", full_rate_hz=80.0),
+            Readout(name="feed", cell_types=["DNge031"], full_rate_hz=60.0),
+            Readout(name="feed_left", cell_types=["DNge031"], side="left", full_rate_hz=60.0),
+            Readout(name="feed_right", cell_types=["DNge031"], side="right", full_rate_hz=60.0),
+        ],
+        smoothing=0.0,
+    )
+    return MotorDecoder(cfg, Registry(small_brain))
+
+
+def test_a_side_past_full_rate_still_steers(small_brain):
+    """Rates measured on FlyWire 783: both sides far past full_rate_hz, one
+    clearly louder. Capped at 1.0 each they used to read as dead ahead."""
+    dec = _sided_decoder(small_brain)
+    # Threat on the left: the left giant fibre is louder; run away, to the right.
+    cmd = _settle(dec, {"escape": 180.0, "escape_left": 198.0, "escape_right": 170.0})
+    assert cmd.behaviour is Behaviour.ESCAPE
+    assert cmd.turn > 0.2
+    cmd = _settle(dec, {"escape": 160.0, "escape_left": 126.0, "escape_right": 193.0})
+    assert cmd.turn < -0.2
+    # Food on the left: the left feeding DNs are louder; turn toward it.
+    dec = _sided_decoder(small_brain)
+    cmd = _settle(dec, {"feed": 100.0, "feed_left": 111.0, "feed_right": 87.0})
+    assert cmd.behaviour is Behaviour.FORAGE
+    assert cmd.turn < -0.2
+    # The levels shown on the HUD and used for the thresholds stay within 0..1.
+    assert max(cmd.levels.values()) == 1.0
+
+
+def test_calling_for_action_follows_the_readouts(small_brain):
+    dec = _sided_decoder(small_brain)
+    _settle(dec, {})
+    assert not dec.calling_for_action()
+    _settle(dec, {"feed": 30.0})
+    assert dec.calling_for_action()
+    _settle(dec, {"escape": 30.0})
+    assert dec.calling_for_action()
+
+
 def test_hysteresis_keeps_a_behaviour_through_a_dip(small_brain):
     dec = _decoder(small_brain, forage_on=0.6, forage_off=0.2, min_dwell_s=0.0)
     _settle(dec, {"forward": 50.0}, frames=3)
@@ -351,3 +395,23 @@ def test_make_link_rejects_unknown_kinds():
     assert isinstance(make_link(RobotConfig(link="null")), NullLink)
     with pytest.raises(ValueError, match=r"robot\.link"):
         make_link(RobotConfig(link="carrier-pigeon"))
+
+
+def test_a_right_turn_lengthens_the_left_stride():
+    """turn > 0 means "target on the right" in the decoder, so the left legs (the
+    outside of a right turn) must sweep further than the right ones."""
+
+    def sweep(turn: float) -> tuple[float, float]:
+        gait = GaitEngine(RobotConfig())
+        cmd = MotorCommand(behaviour=Behaviour.FORAGE, forward=1.0, turn=turn, intensity=1.0)
+        left = right = 0.0
+        for _ in range(200):
+            angles = gait.step(cmd, dt=0.01)
+            left = max(left, abs(angles.coxa[0]))
+            right = max(right, abs(angles.coxa[4]))
+        return left, right
+
+    left, right = sweep(0.5)
+    assert left > right * 1.5
+    left, right = sweep(-0.5)
+    assert right > left * 1.5

@@ -15,8 +15,9 @@ target_fps = 30.0
 max_brain_ms_per_frame = 10.0
 stats_every = 30
 # Reset the brain to rest when nothing has been driven for this long (brain time)
-# but it keeps firing on its own: on the real connectome that is a runaway state
-# that silences the giant fibre until a restart. 0 disables.
+# but it keeps firing on its own, or keeps calling for escape / approach: on the
+# real connectome that is a runaway state that silences the giant fibre until a
+# restart. 0 disables.
 idle_reset_ms = 300.0
 idle_reset_hz = 0.01
 
@@ -318,8 +319,9 @@ escape_step_hz = 3.2
 
 [viz]
 enabled = true
-width = 900
-height = 700
+# 1280 x 720 puts the brain beside the HUD panel instead of partly under it.
+width = 1280
+height = 720
 projection = "xy"            # frontal view; the camera never rotates
 style = "anatomical"         # grey at rest, green = food path, red = threat path
 rest_level = 0.4
