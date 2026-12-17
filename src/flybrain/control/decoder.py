@@ -135,16 +135,24 @@ class MotorDecoder:
         """Advance the decoder by one frame."""
         a = float(np.clip(self.cfg.smoothing, 0.0, 0.99))
         levels: dict[str, float] = {}
+        #: The same, not capped at 1. Left and right are compared on these: on the
+        #: real brain a strong threat or food drives both sides past full_rate_hz
+        #: (DNp01 at 130-200 Hz a side), and capped levels would then read 1.0 vs
+        #: 1.0 and never turn, though one side is clearly louder.
+        steer: dict[str, float] = {}
         for name in self.selections:
             raw = float(rates_hz.get(name, 0.0))
             self.smoothed[name] = self.smoothed[name] * a + raw * (1 - a)
-            levels[name] = float(np.clip(self.smoothed[name] / self._full_rate[name], 0.0, 1.0))
+            steer[name] = max(self.smoothed[name] / self._full_rate[name], 0.0)
+            levels[name] = min(steer[name], 1.0)
 
         escape = self._best(levels, self.ESCAPE_KEYS)
         forward = self._best(levels, self.FORWARD_KEYS)
         left = self._best(levels, self.TURN_LEFT_KEYS)
         right = self._best(levels, self.TURN_RIGHT_KEYS)
         forage = max(forward, left, right)
+        steer_left = self._best(steer, self.TURN_LEFT_KEYS)
+        steer_right = self._best(steer, self.TURN_RIGHT_KEYS)
 
         self._since_switch += dt
         self._escape_timer = max(0.0, self._escape_timer - dt)
@@ -154,11 +162,11 @@ class MotorDecoder:
             self.behaviour = target
             self._since_switch = 0.0
 
-        turn = float(np.clip((right - left) * self.cfg.turn_gain, -1.0, 1.0))
+        turn = float(np.clip((steer_right - steer_left) * self.cfg.turn_gain, -1.0, 1.0))
         if self.behaviour is Behaviour.ESCAPE:
             # Escape: back off at full speed, veering away from the loudest side.
-            esc_left = self._best(levels, self.ESCAPE_LEFT_KEYS)
-            esc_right = self._best(levels, self.ESCAPE_RIGHT_KEYS)
+            esc_left = self._best(steer, self.ESCAPE_LEFT_KEYS)
+            esc_right = self._best(steer, self.ESCAPE_RIGHT_KEYS)
             away = float(np.clip((esc_left - esc_right) * self.cfg.turn_gain, -1.0, 1.0))
             cmd = MotorCommand(
                 behaviour=Behaviour.ESCAPE,
@@ -193,6 +201,24 @@ class MotorDecoder:
         cmd.t = t
         self.command = cmd
         return cmd
+
+    def calling_for_action(self) -> bool:
+        """Whether the readouts, as of the last update, are by themselves loud
+        enough to hold escape or approach on (above the off thresholds).
+
+        With no input on, this is the brain locked in a loop of its own: on the
+        real connectome a light or food can leave the light / feeding DNs firing
+        for good, which keeps the robot "approaching" nothing and drowns out the
+        giant fibre when a real threat comes. The runtime resets the brain then.
+        """
+        levels = self.command.levels
+        escape = self._best(levels, self.ESCAPE_KEYS)
+        forage = max(
+            self._best(levels, self.FORWARD_KEYS),
+            self._best(levels, self.TURN_LEFT_KEYS),
+            self._best(levels, self.TURN_RIGHT_KEYS),
+        )
+        return escape > self.cfg.escape_off or forage > self.cfg.forage_off
 
     def _target(self, levels: dict[str, float]) -> str:
         """Which approach drive is loudest: "food", "light", or neither."""

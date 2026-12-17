@@ -396,6 +396,25 @@ def test_a_tonic_drive_does_not_disable_the_runaway_reset(small_config):
         assert rt.resets == 1
 
 
+def test_idle_reset_catches_a_brain_still_acting_on_its_own(small_config):
+    """On FlyWire 783 a light can leave the light DNs firing after it is gone,
+    at a whole-brain rate close to normal: the robot kept "approaching" nothing
+    and a looming threat no longer reached the giant fibre. The readouts calling
+    for a behaviour with no input on is a runaway too."""
+    small_config.runtime.idle_reset_ms = 10.0
+    with _runtime(small_config, Percept()) as rt:
+        rt.step(dt=1 / 30)
+        rt.step(dt=1 / 30)
+        assert rt.resets == 0
+        # The light DNs keep firing on their own (as if the brain kept them up).
+        rt.decoder.smoothed["light"] = 500.0
+        report = rt.step(dt=1 / 30)
+        assert rt.decoder.calling_for_action()
+        assert report.brain_reset and rt.resets == 1
+        # A full idle window before the next reset, while the readouts fall.
+        assert not rt.step(dt=1 / 30).brain_reset
+
+
 def test_idle_reset_leaves_a_driven_brain_alone(small_config):
     small_config.runtime.idle_reset_ms = 10.0
     with _runtime(small_config, Percept(threat=1.0, loom=1.0)) as rt:
