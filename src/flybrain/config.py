@@ -331,8 +331,11 @@ class RobotConfig:
 @dataclass
 class VizConfig:
     enabled: bool = True
-    width: int = 900
-    height: int = 700
+    #: Starting window size. 1280 x 720 leaves room for the brain beside the HUD;
+    #: at 900 x 700 the HUD panel darkened the top of the left optic lobe, so a
+    #: threat on the left showed dimmer than one on the right.
+    width: int = 1280
+    height: int = 720
     #: Projection plane of the static camera. NO rotation, ever: the camera is
     #: fixed on purpose so the brain is legible frame to frame.
     projection: str = "xy"  # xy | xz | yz

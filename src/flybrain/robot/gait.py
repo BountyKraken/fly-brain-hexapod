@@ -93,9 +93,10 @@ class GaitEngine:
                 continue
             # Differential stride: a turn lengthens the stride on the outside leg
             # and shortens (or reverses) it on the inside, which spins the body
-            # even when `forward` is zero.
+            # even when `forward` is zero. turn > 0 is a right turn (the decoder's
+            # convention), so the left legs are the outside ones and get longer.
             side = 1.0 if _IS_LEFT[leg] else -1.0
-            stride_cmd = max(-1.0, min(1.0, cmd.forward - cmd.turn * side * 0.9))
+            stride_cmd = max(-1.0, min(1.0, cmd.forward + cmd.turn * side * 0.9))
             # Coxa sweeps back through stance and forward through swing. The side
             # flip assumes mirrored servo mounting; see firmware/esp32s3_hexapod/README.md.
             sweep = math.cos(2.0 * math.pi * local)

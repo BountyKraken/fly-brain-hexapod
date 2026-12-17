@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
+import traceback
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -19,6 +20,10 @@ from .cameras import CameraInfo, choose, list_cameras
 from .detectors import Detection, FoodDetector, LightDetector, PersonDetector, require_cv2
 
 __all__ = ["Percept", "PerceptSource", "ScriptedVision", "Step", "VisionWorker"]
+
+#: Seconds of failed reads before the camera counts as stopped and its last
+#: percept is dropped.
+STALL_S = 0.5
 
 #: One phase of a scripted scene: how long it lasts, then the percept channels.
 Step = tuple[float, float, float, float, float, float, float, float]
@@ -310,17 +315,24 @@ class VisionWorker(PerceptSource):
         happened: the new camera's label, that there is no other camera (the
         current one stays on), or that the camera was lost."""
         cv = require_cv2()
-        cameras = choose(list_cameras())
-        if len(cameras) < 2:
+        listed = list_cameras()
+        cameras = choose(listed)
+        if len(cameras) < 2 and self._capture is not None and self.error is None:
             return "no other camera to switch to"
+        if not cameras:
+            # No list (not Windows, or Media Foundation failed): try indices.
+            cameras = [CameraInfo(i, f"camera {i}") for i in range(4)]
         previous, previous_api = self.camera, self._api
         current = previous.index if previous is not None else -1
         start = next((i for i, c in enumerate(cameras) if c.index == current), -1)
         self._halt()
         self.camera = None
-        self.cameras = cameras
+        self.cameras = cameras if listed else []
+        api = cv.CAP_MSMF if listed else cv.CAP_ANY
         for step in range(1, len(cameras) + 1):
-            if self._try_open(cameras[(start + step) % len(cameras)], cv.CAP_MSMF):
+            # With one camera this is that camera again: a reopen, which is how a
+            # camera that stopped delivering comes back.
+            if self._try_open(cameras[(start + step) % len(cameras)], api):
                 break
         if self._capture is None and previous is not None:
             # It may have been opened another way (the DirectShow last resort).
@@ -391,6 +403,12 @@ class VisionWorker(PerceptSource):
     def _loop(self, cap, stop: threading.Event) -> None:
         try:
             self._capture_frames(cap, stop)
+        except Exception as exc:
+            # A dead vision thread must not leave its last percept driving the
+            # brain: drop it, and say why on the HUD.
+            traceback.print_exc()
+            self.error = f"vision stopped: {exc}"
+            self._publish(Percept())
         finally:
             cap.release()
 
@@ -402,15 +420,27 @@ class VisionWorker(PerceptSource):
         last = Percept()
         t_fps = time.perf_counter()
         frames_at_mark = 0
+        failing_since: float | None = None
 
         while not stop.is_set():
             ok, frame = cap.read()
             if stop.is_set():
                 break  # a late frame from a camera being switched away from
             if not ok:
-                self.error = "camera read failed"
+                now = time.perf_counter()
+                failing_since = failing_since if failing_since is not None else now
+                if now - failing_since >= STALL_S and self.error is None:
+                    # The camera has stopped delivering (unplugged, the phone
+                    # dropped, another app took it). Drop the last percept, or a
+                    # food or threat seen just before would keep driving the brain.
+                    self.error = "camera stopped delivering (press c to reopen)"
+                    last = Percept()
+                    self._publish(last)
                 time.sleep(0.05)
                 continue
+            if failing_since is not None:
+                failing_since = None
+                self.error = None
             if self.cfg.flip_horizontal:
                 frame = cv.flip(frame, 1)
             if self.cfg.process_width and frame.shape[1] > self.cfg.process_width:

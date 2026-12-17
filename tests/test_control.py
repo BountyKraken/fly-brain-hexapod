@@ -395,3 +395,23 @@ def test_make_link_rejects_unknown_kinds():
     assert isinstance(make_link(RobotConfig(link="null")), NullLink)
     with pytest.raises(ValueError, match=r"robot\.link"):
         make_link(RobotConfig(link="carrier-pigeon"))
+
+
+def test_a_right_turn_lengthens_the_left_stride():
+    """turn > 0 means "target on the right" in the decoder, so the left legs (the
+    outside of a right turn) must sweep further than the right ones."""
+
+    def sweep(turn: float) -> tuple[float, float]:
+        gait = GaitEngine(RobotConfig())
+        cmd = MotorCommand(behaviour=Behaviour.FORAGE, forward=1.0, turn=turn, intensity=1.0)
+        left = right = 0.0
+        for _ in range(200):
+            angles = gait.step(cmd, dt=0.01)
+            left = max(left, abs(angles.coxa[0]))
+            right = max(right, abs(angles.coxa[4]))
+        return left, right
+
+    left, right = sweep(0.5)
+    assert left > right * 1.5
+    left, right = sweep(-0.5)
+    assert right > left * 1.5

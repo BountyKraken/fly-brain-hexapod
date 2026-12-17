@@ -62,6 +62,9 @@ the brain's degrees of deflection. `JOINT_SIGN` flips individual servos — the
 right-hand legs are usually mirrored. Get the robot standing with all angles at
 zero *before* plugging the brain in.
 
-The sign convention for turning assumes mirrored mounting (see `gait.py`). If
-your hexapod turns the wrong way, flip the three `JOINT_SIGN` entries for one
-side rather than editing the Python.
+The sign convention for turning assumes mirrored mounting (see `gait.py`):
+`turn > 0` is a right turn, made by lengthening the left legs' stride. Check it
+with the legs off the ground: with `turn` positive the left coxas should sweep
+further than the right ones. If a leg sweeps backwards while the others on its
+side sweep forwards, flip that leg's `JOINT_SIGN` entry. Flipping a whole side
+does not fix a turn: it makes the robot spin instead of walking straight.

@@ -49,6 +49,12 @@ internal static class FlyBrainLauncher
     [DllImport("kernel32.dll")]
     private static extern bool FlushConsoleInputBuffer(IntPtr handle);
 
+    [DllImport("kernel32.dll")]
+    private static extern bool GetConsoleMode(IntPtr handle, out uint mode);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool SetConsoleMode(IntPtr handle, uint mode);
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
 
@@ -98,6 +104,8 @@ internal static class FlyBrainLauncher
     private const int JobObjectExtendedLimitInformation = 9;
     private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
     private const int STD_INPUT_HANDLE = -10;
+    private const uint ENABLE_QUICK_EDIT_MODE = 0x40;
+    private const uint ENABLE_EXTENDED_FLAGS = 0x80;
 
     private static volatile bool childRunning;
 
@@ -115,6 +123,20 @@ internal static class FlyBrainLauncher
         {
             // No console (a detached start): the title is cosmetic.
         }
+        bool ownWindow = OwnsConsoleWindow();
+        if (ownWindow)
+        {
+            // A click in a classic console window starts a text selection, and the
+            // console then blocks every write until it ends: the brain loop prints
+            // every frame, so it would freeze and the brain window would go "Not
+            // Responding". In a window opened just for this exe, turn that off.
+            uint mode;
+            IntPtr input = GetStdHandle(STD_INPUT_HANDLE);
+            if (GetConsoleMode(input, out mode))
+            {
+                SetConsoleMode(input, (mode & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS);
+            }
+        }
         int code;
         try
         {
@@ -126,7 +148,10 @@ internal static class FlyBrainLauncher
             Console.Error.WriteLine("FlyBrain could not start: " + exc.Message);
             code = 1;
         }
-        PauseIfOwnWindow(code);
+        if (ownWindow)
+        {
+            PauseBeforeClosing(code);
+        }
         return code;
     }
 
@@ -266,10 +291,9 @@ internal static class FlyBrainLauncher
         return null;
     }
 
-    /// <summary>Keep a console that Windows opened just for this exe (a double-click)
-    /// on screen, so the run summary or an error can be read. A terminal the user
-    /// started it from is left alone.</summary>
-    private static void PauseIfOwnWindow(int code)
+    /// <summary>Whether Windows opened this console just for this exe (a
+    /// double-click), rather than a terminal the user started it from.</summary>
+    private static bool OwnsConsoleWindow()
     {
         uint[] ids = new uint[4];
         uint attached;
@@ -279,14 +303,17 @@ internal static class FlyBrainLauncher
         }
         catch (Exception)
         {
-            return;
+            return false;
         }
         // A console no one can see (CREATE_NO_WINDOW, a scheduled task) also
         // counts one process: waiting there would hang forever.
-        if (attached != 1 || GetConsoleWindow() == IntPtr.Zero || !Environment.UserInteractive)
-        {
-            return;
-        }
+        return attached == 1 && GetConsoleWindow() != IntPtr.Zero && Environment.UserInteractive;
+    }
+
+    /// <summary>Keep a console that Windows opened just for this exe on screen,
+    /// so the run summary or an error can be read.</summary>
+    private static void PauseBeforeClosing(int code)
+    {
         // Drop Enter presses typed into the console during the run, or the
         // prompt below would take one and close the window straight away.
         FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE));
@@ -403,6 +430,9 @@ internal sealed class Bundle
         string marker = Path.Combine(home, ".complete");
         if (File.Exists(marker))
         {
+            // An earlier build that was running when this one was unpacked could
+            // not be removed then: try again, now and on every start, until it goes.
+            TryRemoveOldBuilds(root, home);
             return home;
         }
         // Two double-clicks in a row must not unpack into the same folder at once.
@@ -445,7 +475,7 @@ internal sealed class Bundle
                 Extract(partial);
                 File.WriteAllText(Path.Combine(partial, ".complete"), id);
                 MoveWithRetry(partial, home);
-                RemoveOldBuilds(root, home);
+                TryRemoveOldBuilds(root, home);
                 return home;
             }
             finally
@@ -596,6 +626,18 @@ internal sealed class Bundle
     /// window) is left alone: it is renamed first, which Windows refuses while any
     /// of its files is open, so it is never half deleted. *.old is a delete that
     /// was interrupted; it is finished here.</summary>
+    private static void TryRemoveOldBuilds(string root, string keep)
+    {
+        try
+        {
+            RemoveOldBuilds(root, keep);
+        }
+        catch (Exception)
+        {
+            // Tidying up must never stop the app from starting.
+        }
+    }
+
     private static void RemoveOldBuilds(string root, string keep)
     {
         foreach (string dir in Directory.GetDirectories(root))

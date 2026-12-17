@@ -104,7 +104,8 @@ recent driver; the CUDA runtime is inside) it runs on the GPU; without one, or
 on an older card, it runs on the CPU, at a few frames a second.
 Windows shows "Windows protected your PC" for an unsigned download: More info,
 then Run anyway. To remove it, delete the exe and `%LOCALAPPDATA%\FlyBrain`.
-`dist\FlyBrain\` holds the same app unpacked, for zipping instead.
+`dist\FlyBrain\` holds the same app unpacked, for zipping instead: the other PC
+unzips it and double-clicks `FlyBrain.cmd` in it.
 
 ## Commands
 

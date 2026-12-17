@@ -415,6 +415,49 @@ def test_idle_reset_catches_a_brain_still_acting_on_its_own(small_config):
         assert not rt.step(dt=1 / 30).brain_reset
 
 
+def test_idle_reset_catches_a_lock_on_left_behind_by_an_input(small_config):
+    """A lock-on that is already there when the last input ends: the quiet level
+    must not climb toward it during the idle window that follows."""
+    from types import SimpleNamespace
+
+    small_config.runtime.idle_reset_ms = 300.0
+    with _runtime(small_config, Percept()) as rt:
+        rt.decoder.calling_for_action = lambda: False  # the whole-brain check alone
+        n = rt.net.n
+        stimulus = next(b for b in rt.injection.bindings if b.group.driver != "tonic")
+
+        def frame(rate_hz: float, driven: bool) -> bool:
+            stimulus.last_rate_hz = 100.0 if driven else 0.0
+            return rt._idle_reset(SimpleNamespace(spikes=int(rate_hz * n * 0.01), brain_ms=10.0))
+
+        assert not any(frame(0.2, False) for _ in range(60))  # quiet, ~0.2 Hz/neuron
+        assert not any(frame(3.0, True) for _ in range(60))  # an input
+        resets = [frame(4.0, False) for _ in range(40)]  # gone, but the brain stays on
+        assert any(resets)
+        assert rt.resets == 1
+
+
+def test_idle_reset_without_a_quiet_level_yet(small_config):
+    """An input on from the very first frame leaves no quiet level to compare
+    against: a brain still firing a window after it ends is reset once, and the
+    level is then measured from rest."""
+    from types import SimpleNamespace
+
+    small_config.runtime.idle_reset_ms = 50.0
+    with _runtime(small_config, Percept()) as rt:
+        rt.decoder.calling_for_action = lambda: False
+        n = rt.net.n
+        stimulus = next(b for b in rt.injection.bindings if b.group.driver != "tonic")
+
+        def frame(rate_hz: float, driven: bool) -> bool:
+            stimulus.last_rate_hz = 100.0 if driven else 0.0
+            return rt._idle_reset(SimpleNamespace(spikes=int(rate_hz * n * 0.01), brain_ms=10.0))
+
+        assert not any(frame(3.0, True) for _ in range(10))
+        assert sum(frame(1.0, False) for _ in range(20)) == 1
+        assert not any(frame(1.0, False) for _ in range(40))  # 1 Hz is now the quiet level
+
+
 def test_idle_reset_leaves_a_driven_brain_alone(small_config):
     small_config.runtime.idle_reset_ms = 10.0
     with _runtime(small_config, Percept(threat=1.0, loom=1.0)) as rt:

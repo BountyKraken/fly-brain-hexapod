@@ -319,8 +319,9 @@ escape_step_hz = 3.2
 
 [viz]
 enabled = true
-width = 900
-height = 700
+# 1280 x 720 puts the brain beside the HUD panel instead of partly under it.
+width = 1280
+height = 720
 projection = "xy"            # frontal view; the camera never rotates
 style = "anatomical"         # grey at rest, green = food path, red = threat path
 rest_level = 0.4
