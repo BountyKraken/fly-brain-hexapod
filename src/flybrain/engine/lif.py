@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import sys
 import warnings
 from dataclasses import dataclass, field
 
@@ -51,8 +52,57 @@ __all__ = ["LIFNetwork", "StepStats", "resolve_device"]
 def resolve_device(name: str = "auto") -> torch.device:
     """Pick a torch device. ``auto`` prefers CUDA when it is actually usable."""
     if name == "auto":
-        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        return torch.device("cuda" if _cuda_usable() else "cpu")
     return torch.device(name)
+
+
+def _cuda_usable() -> bool:
+    """CUDA is there *and* this PyTorch build has kernels for the card.
+
+    ``torch.cuda.is_available()`` is true on any NVIDIA card with a driver, but a
+    PyTorch build only carries kernels for some GPU generations; on an older card
+    the first kernel launch fails ("no kernel image is available"). That matters
+    for the standalone app, which runs on whatever PC it is sent to.
+    """
+    if not torch.cuda.is_available():
+        return False
+    try:
+        major, minor = torch.cuda.get_device_capability(0)
+        arches = torch.cuda.get_arch_list()
+        if arches and not _arch_supported(arches, major, minor):
+            print(
+                f"note: this GPU (compute {major}.{minor}) is too old for the installed "
+                "PyTorch build; running the brain on the CPU",
+                file=sys.stderr,
+            )
+            return False
+        probe = torch.ones(8, device="cuda")
+        probe.add_(1)
+        torch.cuda.synchronize()
+        return True
+    except Exception as exc:  # pragma: no cover - depends on the machine
+        print(f"note: CUDA is present but not usable ({exc}); running on the CPU", file=sys.stderr)
+        return False
+
+
+def _arch_supported(arches: list[str], major: int, minor: int) -> bool:
+    """Whether a build compiled for ``arches`` (e.g. ``sm_75``, ``sm_120``,
+    ``compute_90``) runs on a card of compute capability ``major.minor``.
+
+    Real code (sm_XY) runs on the same major version at an equal or higher minor;
+    PTX (compute_XY) is compiled by the driver for any newer card.
+    """
+    for arch in arches:
+        kind, _, number = arch.partition("_")
+        digits = number.rstrip("abcdefghijklmnopqrstuvwxyz")
+        if not digits.isdigit():
+            continue
+        amajor, aminor = divmod(int(digits), 10)
+        if kind == "sm" and amajor == major and aminor <= minor:
+            return True
+        if kind == "compute" and (amajor, aminor) <= (major, minor):
+            return True
+    return False
 
 
 @dataclass

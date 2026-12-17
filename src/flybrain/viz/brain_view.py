@@ -47,8 +47,10 @@ class Palette:
 
     background: tuple[int, int, int] = (18, 18, 20)
     rest: tuple[int, int, int] = (150, 150, 150)
-    threat: tuple[int, int, int] = (70, 70, 255)
-    food: tuple[int, int, int] = (110, 235, 120)
+    # Saturated, full-value red and green: they have to read on a laptop
+    # screen outdoors, where glare washes out anything paler.
+    threat: tuple[int, int, int] = (40, 40, 255)
+    food: tuple[int, int, int] = (70, 255, 60)
     text: tuple[int, int, int] = (215, 215, 215)
     dim_text: tuple[int, int, int] = (120, 120, 125)
     panel: tuple[int, int, int] = (32, 32, 36)
@@ -58,6 +60,10 @@ _AXES = {"xy": (0, 1), "xz": (0, 2), "yz": (1, 2)}
 
 #: Width reserved on the left for the HUD panel; the projection avoids it.
 HUD_WIDTH = 300
+
+#: The original indoor look (glow, active_gain, glow_sensitivity), which the
+#: b key switches to and back from the configured, brighter values.
+INDOOR_LOOK = (0.9, 1.0, 6.0)
 
 #: Pathway labels returned by :func:`pathway_labels`.
 NONE, THREAT, FOOD = 0, 1, 2
@@ -173,6 +179,9 @@ class BrainView:
         if self.cfg.style not in ("anatomical", "classic"):
             raise ValueError(f"viz.style must be 'anatomical' or 'classic', not {self.cfg.style!r}")
         self.anatomical = self.cfg.style == "anatomical"
+        #: Bright (outdoor) colours on; b switches. Only the anatomical style has
+        #: an indoor variant, so on "classic" this stays True and b does nothing.
+        self.vivid = True
 
         # -- project once: fixed orthographic camera ---------------------------------
         ax, ay = _AXES.get(self.cfg.projection, _AXES["xz"])
@@ -233,7 +242,9 @@ class BrainView:
             # adds only the neurons that fired, (tint - rest) x brightness, which
             # is the same colour as rest x (1 - b) + tint x b with far less work.
             rest = self._rest * float(self.cfg.rest_level)
-            self._delta = (self._tint - rest).astype(np.float32)
+            self._plain_delta = (self._tint - rest).astype(np.float32)
+            self._pathway = labels != NONE
+            self._apply_look()
             all_idx = np.concatenate([self.pixel_index, self._halo_index])
             resting = np.zeros((h * w, 3), dtype=np.float32)
             for c in range(3):
@@ -244,6 +255,32 @@ class BrainView:
             if self._backdrop is not None:
                 image += self._backdrop
             self._resting_image = image
+
+    # -- look -------------------------------------------------------------------------
+
+    def toggle_vivid(self) -> bool:
+        """Switch between the configured bright colours and the original indoor
+        look. Returns whether the bright look is now on."""
+        if self.anatomical:
+            self.vivid = not self.vivid
+            self._apply_look()
+        return self.vivid
+
+    def _apply_look(self) -> None:
+        cfg = self.cfg
+        if self.vivid:
+            glow, gain, sensitivity = cfg.glow, cfg.active_gain, cfg.glow_sensitivity
+        else:
+            glow, gain, sensitivity = INDOOR_LOOK
+        self._glow_strength = max(float(glow), 0.0)
+        self._glow_sensitivity = max(float(sensitivity), 0.0)
+        # Gain > 1 overshoots the tint: the colour channel clips at full and the
+        # other two drop below the resting grey, so a lit neuron is pure red or
+        # green rather than a pinkish or minty grey. Only the red and green
+        # pathways get it; other active neurons keep their plain white so they
+        # do not compete with the colours.
+        scale = np.where(self._pathway, max(float(gain), 0.0), 1.0).astype(np.float32)
+        self._delta = self._plain_delta * scale[:, None]
 
     # -- setup helpers ---------------------------------------------------------------
 
@@ -365,7 +402,6 @@ class BrainView:
 
     def _render_anatomical(self, bright: np.ndarray) -> np.ndarray:
         """Grey brain, active neurons tinted by pathway, glow under busy regions."""
-        cfg = self.cfg
         # Each neuron's colour, summed per pixel: overlapping resting neurons build
         # up the neuropil shading (precomputed), active ones add their tint on top.
         img = self._resting_image.copy()
@@ -382,10 +418,15 @@ class BrainView:
                     add = np.concatenate([add, self._delta[halo_rows] * bright[halo_rows, None]])
             np.add.at(img.reshape(-1, 3), idx, add)
 
-        if cfg.glow > 0 and cv2 is not None:
+        if self._glow_strength > 0 and cv2 is not None:
             glow = self._glow(bright)
             if glow is not None:
-                img += glow
+                # Blend toward the pathway colour rather than adding it: the grey
+                # under an active region turns red or green instead of pink or
+                # mint, which is what stays visible on a screen in daylight.
+                keep, colour = glow
+                cv2.multiply(img, keep, dst=img)
+                cv2.add(img, colour, dst=img)
         if cv2 is not None:
             return cv2.convertScaleAbs(img, alpha=255.0)
         np.clip(img, 0.0, 1.0, out=img)
@@ -409,16 +450,19 @@ class BrainView:
         grey = np.array(self.palette.rest, dtype=np.float32) / 255.0
         return (level[:, :, None] * grey * 0.22).astype(np.float32)
 
-    def _glow(self, bright: np.ndarray) -> np.ndarray | None:
+    def _glow(self, bright: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
         """A soft halo per pathway, so an active region reads as a region.
 
-        ``None`` when no pathway neuron is active, which is most frames at rest.
+        Returns full-size ``(keep, colour)``: the image becomes
+        ``image * keep + colour``. ``None`` when no pathway neuron is active,
+        which is most frames at rest.
         """
         assert cv2 is not None
         cfg = self.cfg
         h, w = cfg.height, cfg.width
         cells = self._gh * self._gw
-        out = np.zeros((self._gh, self._gw, 3), dtype=np.float32)
+        colour_sum = np.zeros((self._gh, self._gw, 3), dtype=np.float32)
+        weight = np.zeros((self._gh, self._gw), dtype=np.float32)
         sigma = max(1.0, 14.0 / self._gs)
         lit = False
         for lab, colour in ((THREAT, self.palette.threat), (FOOD, self.palette.food)):
@@ -433,13 +477,24 @@ class BrainView:
             heat: np.ndarray = cv2.GaussianBlur(flat.reshape(self._gh, self._gw), (0, 0), sigma)
             # Saturating curve: a handful of active neurons glows, a whole
             # active neuropil glows harder but never blows out.
-            heat = 1.0 - np.exp(-heat * 6.0)
-            out += heat[:, :, None] * (np.array(colour, dtype=np.float32) / 255.0)
+            heat = 1.0 - np.exp(-heat * self._glow_sensitivity)
+            colour_sum += heat[:, :, None] * (np.array(colour, dtype=np.float32) / 255.0)
+            weight += heat
             lit = True
         if not lit:
             return None
-        out *= 0.45 * float(cfg.glow)
-        return cv2.resize(out, (w, h), interpolation=cv2.INTER_LINEAR)
+        # Where both pathways overlap the colours are averaged, not summed.
+        # Everything is worked out on the small grid; only the two finished maps
+        # are scaled up, and the full-size blend is two OpenCV passes.
+        strength = min(0.45 * self._glow_strength, 0.95)
+        colour_sum *= (strength / np.maximum(weight, 1.0))[:, :, None]
+        keep = 1.0 - strength * np.minimum(weight, 1.0)
+        keep3 = np.repeat(keep[:, :, None], 3, axis=2)
+        size = (w, h)
+        return (
+            cv2.resize(keep3, size, interpolation=cv2.INTER_LINEAR),
+            cv2.resize(colour_sum, size, interpolation=cv2.INTER_LINEAR),
+        )
 
     def _splat(
         self,

@@ -127,4 +127,4 @@ def test_worker_publishes_the_latest_percept_only():
     worker = VisionWorker(VisionConfig())
     first = worker.latest()
     assert first.frame is None  # nothing captured yet
-    assert worker.description.startswith("camera 0")
+    assert worker.description.startswith("camera auto")

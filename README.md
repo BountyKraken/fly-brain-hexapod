@@ -53,6 +53,12 @@ flybrain run                      # camera -> brain -> printed motor commands
 flybrain run --no-window          # headless, same thing
 ```
 
+On Windows the run lists every camera by name and picks a real one, the
+laptop's own or a USB webcam, ahead of virtual cameras such as a phone over
+Phone Link, OBS or DroidCam (those are used only when nothing else is there).
+Press `c` in the brain window to move to the next camera, or pin one with
+`-s vision.camera_index=1` or `-s vision.camera_name=logitech`.
+
 With the real connectome — download it once ([docs/data.md](docs/data.md)), then:
 
 ```bash
@@ -80,6 +86,23 @@ code changes and a rebuilt connectome are picked up without rebuilding it, and
 it does not carry the 3 GB of CUDA PyTorch. The build uses the C# compiler that
 ships with Windows, so it needs no SDK. The exe is gitignored; rebuild it after
 a fresh clone.
+
+### Send it to someone: one standalone `FlyBrain.exe`
+
+```powershell
+.venv\Scripts\python tools\build_portable.py
+```
+
+builds `dist\FlyBrain.exe` (about 2 GB): the same launcher with a private
+Python, CUDA PyTorch, OpenCV, the code and the built connectome appended. The
+other PC needs nothing installed. The first double-click unpacks it once to
+`%LOCALAPPDATA%\FlyBrain` (about 3.5 GB, about a minute); later starts go
+straight to the brain window. With an NVIDIA card (RTX 20 series or newer, any
+recent driver; the CUDA runtime is inside) it runs on the GPU; without one, or
+on an older card, it runs on the CPU, at a few frames a second.
+Windows shows "Windows protected your PC" for an unsigned download: More info,
+then Run anyway. To remove it, delete the exe and `%LOCALAPPDATA%\FlyBrain`.
+`dist\FlyBrain\` holds the same app unpacked, for zipping instead.
 
 ## Commands
 
@@ -139,8 +162,11 @@ lobes either side, central brain in the middle) — the camera never rotates, on
 purpose — with one pixel per neuron, three for the wired populations. Every
 neuron is grey at rest. When it fires it lights up red if it is on the threat
 pathway (within `viz.pathway_hops` excitatory synapses of the looming inputs),
-green if it is on the food pathway, and a soft glow marks the active region.
-`viz.style = "classic"` brings back the old fixed-colour view.
+green if it is on the food pathway, and a glow turns the active region itself
+red or green. The colours are pushed to full strength so they read on a laptop
+outdoors (`viz.active_gain`, `viz.glow`, `viz.glow_sensitivity`); press `b` in
+the brain window for the softer indoor look. `viz.style = "classic"` brings
+back the old fixed-colour view.
 
 | idle | food | threat |
 | --- | --- | --- |
