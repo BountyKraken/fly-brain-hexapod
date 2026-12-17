@@ -73,8 +73,16 @@ feed them from a separate 5–6 V supply with the grounds tied together.
 ## Camera
 
 Any webcam OpenCV can open. The vision thread resizes to
-`vision.process_width` (320 px by default) before detection — person-sized blobs
-and green objects do not need more, and the brain wants the cycles.
+`vision.process_width` (320 px by default) before detection — person-sized blobs,
+green objects and lamps do not need more, and the brain wants the cycles.
+
+The light detector wants a camera that is not fighting it. Most webcams
+auto-expose, so a torch pointed at the lens makes the whole frame dark and the
+lamp a white disc, which is exactly what it looks for: near-white, low
+saturation, and well above the frame's own median brightness. A bright room with
+no light source in view registers nothing, which is the intent. If a window
+behind you keeps reading as a light, raise `vision.light.above_median`; if a
+torch at arm's length is ignored, lower `vision.light.min_area_frac`.
 
 The default person detector is MOG2 background subtraction, which needs no model
 file and works on every OpenCV version. **OpenCV 5 removed `HOGDescriptor` and

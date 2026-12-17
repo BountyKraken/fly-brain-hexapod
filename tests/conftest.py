@@ -56,12 +56,29 @@ def small_config() -> Config:
             driver="food_right",
             max_rate_hz=150.0,
         ),
+        InjectionGroup(
+            name="bright_left",
+            cell_types=["MeTu1"],
+            side="left",
+            driver="light_left",
+            max_rate_hz=150.0,
+        ),
+        InjectionGroup(
+            name="bright_right",
+            cell_types=["MeTu1"],
+            side="right",
+            driver="light_right",
+            max_rate_hz=150.0,
+        ),
     ]
     cfg.decoder.readouts = [
         Readout(name="escape", cell_types=["DNp01"], full_rate_hz=80.0),
         Readout(name="forward", cell_types=["DNp09"], full_rate_hz=50.0),
         Readout(name="turn_left", cell_types=["DNa02"], side="left", full_rate_hz=45.0),
         Readout(name="turn_right", cell_types=["DNa02"], side="right", full_rate_hz=45.0),
+        Readout(name="light", cell_types=["DNpe014"], full_rate_hz=60.0),
+        Readout(name="light_left", cell_types=["DNpe014"], side="left", full_rate_hz=60.0),
+        Readout(name="light_right", cell_types=["DNpe014"], side="right", full_rate_hz=60.0),
     ]
     return cfg
 

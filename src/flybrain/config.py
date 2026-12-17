@@ -27,6 +27,7 @@ __all__ = [
     "InjectionConfig",
     "InjectionGroup",
     "LIFConfig",
+    "LightDetectorConfig",
     "Readout",
     "RobotConfig",
     "RuntimeConfig",
@@ -189,6 +190,30 @@ class FoodDetectorConfig:
 
 
 @dataclass
+class LightDetectorConfig:
+    """Bright-spot detector: a lamp, a window, a torch, the sun.
+
+    Deliberately not "the brightest thing in the picture": in a dim room that
+    would be somebody's shirt. A pixel has to be near-white *and* far brighter
+    than the rest of the frame before it counts.
+    """
+
+    #: Absolute brightness (0-255 on HSV V) a pixel needs to count as bright.
+    val_min: int = 225
+    #: How far above the frame's own median brightness a pixel must also be, in
+    #: the same units. Keeps a well-lit wall from reading as a light source.
+    above_median: int = 70
+    #: Highest saturation a bright pixel may have. A light source is close to
+    #: white; a saturated bright patch is a coloured object.
+    sat_max: int = 90
+    min_area_frac: float = 0.0015
+    #: Area fraction that saturates the light signal.
+    full_area_frac: float = 0.05
+    blur: int = 5
+    open_kernel: int = 3
+
+
+@dataclass
 class VisionConfig:
     enabled: bool = True
     #: -1 = auto: the built-in or USB webcam, ahead of virtual cameras such as a
@@ -214,6 +239,7 @@ class VisionConfig:
     rise_smoothing: float = 0.86
     person: PersonDetectorConfig = field(default_factory=PersonDetectorConfig)
     food: FoodDetectorConfig = field(default_factory=FoodDetectorConfig)
+    light: LightDetectorConfig = field(default_factory=LightDetectorConfig)
 
 
 @dataclass
@@ -229,7 +255,7 @@ class InjectionGroup:
     root_ids: list[int] = field(default_factory=list)
     side: str = "any"  # any | left | right | center
     #: Percept channel: threat, threat_left, threat_right, loom,
-    #: food, food_left, food_right, tonic.
+    #: food, food_left, food_right, light, light_left, light_right, tonic.
     driver: str = "tonic"
     base_rate_hz: float = 0.0
     max_rate_hz: float = 150.0

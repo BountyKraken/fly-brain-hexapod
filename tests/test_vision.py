@@ -9,8 +9,19 @@ import pytest
 
 cv2 = pytest.importorskip("cv2", reason="OpenCV is an optional extra")
 
-from flybrain.config import FoodDetectorConfig, PersonDetectorConfig, VisionConfig  # noqa: E402
-from flybrain.vision import FoodDetector, PersonDetector, ScriptedVision, VisionWorker  # noqa: E402
+from flybrain.config import (  # noqa: E402
+    FoodDetectorConfig,
+    LightDetectorConfig,
+    PersonDetectorConfig,
+    VisionConfig,
+)
+from flybrain.vision import (  # noqa: E402
+    FoodDetector,
+    LightDetector,
+    PersonDetector,
+    ScriptedVision,
+    VisionWorker,
+)
 
 
 def _frame(colour=(20, 20, 20), size=(240, 320)) -> np.ndarray:
@@ -56,6 +67,41 @@ def test_red_blob_is_not_food():
     assert det.detect(_with_box(_frame(), 100, 80, 80, 80, (40, 40, 220))) is None
 
 
+# -- light --------------------------------------------------------------------------
+
+
+def test_bright_patch_is_detected_with_its_offset():
+    det = LightDetector(LightDetectorConfig())
+    assert det.detect(_frame()) is None
+
+    right = det.detect(_with_box(_frame(), x=210, y=60, w=70, h=70, colour=(255, 255, 255)))
+    assert right is not None
+    assert right.offset > 0.2
+    assert right.score > 0.0
+
+    left = det.detect(_with_box(_frame(), x=20, y=60, w=70, h=70, colour=(255, 255, 255)))
+    assert left is not None and left.offset < -0.2
+
+
+def test_a_merely_well_lit_room_is_not_a_light_source():
+    """The brightest thing in frame is always something. A light has to be both
+    near-white and far brighter than the rest of the picture."""
+    det = LightDetector(LightDetectorConfig())
+    # An evenly lit wall: bright, but nothing stands out against it.
+    assert det.detect(_frame(colour=(205, 205, 205))) is None
+    # A pale shirt in a dim room: brighter than its surroundings, not a lamp.
+    assert det.detect(_with_box(_frame(), 100, 80, 80, 80, (170, 175, 180))) is None
+    # A lamp in the same dim room.
+    assert det.detect(_with_box(_frame(), 100, 80, 80, 80, (250, 252, 255))) is not None
+
+
+def test_a_bright_green_object_stays_food_and_is_not_a_light():
+    """Saturated colour disqualifies a patch: the food detector owns it."""
+    frame = _with_box(_frame(), 100, 80, 80, 80, (60, 255, 60))
+    assert LightDetector(LightDetectorConfig()).detect(frame) is None
+    assert FoodDetector(FoodDetectorConfig()).detect(frame) is not None
+
+
 # -- person / looming -----------------------------------------------------------------
 
 
@@ -98,11 +144,12 @@ def test_yunet_without_a_model_is_an_explicit_error():
 def test_scripted_vision_walks_its_phases():
     clock = itertools.count(0.0, 0.5).__next__
     source = ScriptedVision(clock=clock, loop=False)
-    seen = [source.latest() for _ in range(16)]
+    seen = [source.latest() for _ in range(28)]
     assert seen[0].threat == 0.0 and seen[0].food == 0.0
     assert any(p.food > 0.5 and p.food_offset < 0 for p in seen)
     assert any(p.food > 0.5 and p.food_offset > 0 for p in seen)
     assert any(p.threat > 0.5 for p in seen)
+    assert any(p.light > 0.5 and p.food == 0.0 for p in seen)
     assert source.finished
 
 

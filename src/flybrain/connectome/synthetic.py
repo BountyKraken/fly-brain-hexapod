@@ -53,6 +53,11 @@ SYNTHETIC_POPULATIONS: tuple[_Population, ...] = (
     # Photoreceptors: the tonic "the eyes are open" drive behind the explore state.
     _Population("R1-6", "optic", "visual", centre=(-265.0, 0.0, 0.0)),
     _Population("L1", "optic", "LA>ME", centre=(-235.0, 0.0, 0.0)),
+    # Medulla -> anterior optic tubercle: where "a bright light, over there"
+    # leaves the optic lobe on its way to the compass and the steering neurons.
+    _Population("MeTu1", "optic", "visual_projection", centre=(-205.0, -5.0, 15.0)),
+    # A descending neuron the real light pathway reaches (docs/model.md).
+    _Population("DNpe014", "descending", "descending", centre=(-45.0, 60.0, 15.0)),
     _Population(
         "IN_escape_gate", "central", "interneuron", inhibitory=True, centre=(-75.0, 15.0, 0.0)
     ),
@@ -84,9 +89,14 @@ SYNTHETIC_ARCS: tuple[tuple[str, str, float, str], ...] = (
     ("IN_feeding", "DNa02", 6, "ipsi"),
     ("IN_feeding", "DNp09", 6, "all"),
     ("IN_feeding", "DNge031", 6, "ipsi"),
-    # Light -> lamina. Goes nowhere near the descending neurons, which is the
-    # point: the explore drive keeps the brain busy without steering the robot.
+    # Ambient light -> lamina. Goes nowhere near the descending neurons, which is
+    # the point: the explore drive keeps the brain busy without steering the robot.
     ("R1-6", "L1", 4, "ipsi"),
+    # A bright light -> MeTu -> steering and the light descending neurons. Same
+    # shape as the real connectome: a one-sided bright cue reaches DNa02 on that
+    # side, so the robot turns toward it, and no part of this touches DNp01.
+    ("MeTu1", "DNa02", 5, "ipsi"),
+    ("MeTu1", "DNpe014", 6, "ipsi"),
 )
 
 

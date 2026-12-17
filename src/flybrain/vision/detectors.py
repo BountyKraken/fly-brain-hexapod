@@ -9,6 +9,9 @@ program and the camera thread must not fight it for CPU.
   fly (Card & Dickinson 2008; von Reyn et al. 2014).
 * :class:`FoodDetector` -- a green blob in HSV, with its horizontal offset, which
   stands in for a sugar source.
+* :class:`LightDetector` -- a near-white patch much brighter than the rest of the
+  frame: a lamp, a window, a torch. A walking fly steers toward light
+  (positive phototaxis), and this is the signal that drives it.
 
 OpenCV 5 removed ``HOGDescriptor`` and ``CascadeClassifier``, so the default
 backend is background subtraction, which exists in every version and needs no
@@ -21,14 +24,14 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..config import FoodDetectorConfig, PersonDetectorConfig
+from ..config import FoodDetectorConfig, LightDetectorConfig, PersonDetectorConfig
 
 try:  # pragma: no cover - import guard
     import cv2
 except ImportError:  # pragma: no cover
     cv2 = None  # type: ignore[assignment]
 
-__all__ = ["Detection", "FoodDetector", "PersonDetector", "require_cv2"]
+__all__ = ["Detection", "FoodDetector", "LightDetector", "PersonDetector", "require_cv2"]
 
 
 def require_cv2():
@@ -270,10 +273,59 @@ class FoodDetector:
         return Detection(x=x / w, y=y / h, w=bw / w, h=bh / h, score=score, label="food")
 
 
+class LightDetector:
+    """Finds the largest near-white patch that is much brighter than the scene.
+
+    Two thresholds, not one. An absolute one (``val_min``) because a light source
+    is near-white, and a relative one (``above_median``) because "the brightest
+    thing in frame" is always something: in a dim room it would be a pale shirt.
+    A patch also has to be close to colourless, so a bright green object stays
+    food instead of becoming a lamp.
+    """
+
+    def __init__(self, cfg: LightDetectorConfig | None = None) -> None:
+        self.cfg = cfg or LightDetectorConfig()
+        cv = require_cv2()
+        k = max(1, int(self.cfg.open_kernel) | 1)
+        self._kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (k, k))
+
+    def detect(self, frame: np.ndarray) -> Detection | None:
+        cv = require_cv2()
+        cfg = self.cfg
+        blur = max(1, int(cfg.blur) | 1)
+        work = cv.GaussianBlur(frame, (blur, blur), 0) if blur > 1 else frame
+        hsv = cv.cvtColor(work, cv.COLOR_BGR2HSV)
+        value = hsv[:, :, 2]
+        # The frame's own brightness, so the threshold follows the exposure
+        # rather than the room. Sampled on a grid: a median over every pixel of
+        # a 320x240 frame costs more than the rest of this detector put together.
+        median = float(np.median(value[::4, ::4]))
+        floor = min(max(int(median + cfg.above_median), int(cfg.val_min)), 255)
+        mask = cv.inRange(
+            hsv,
+            np.array([0, 0, floor], dtype=np.uint8),
+            np.array([179, cfg.sat_max, 255], dtype=np.uint8),
+        )
+        mask = cv.morphologyEx(mask, cv.MORPH_OPEN, self._kernel)
+        contours, _ = cv.findContours(mask, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            return None
+        h, w = mask.shape[:2]
+        frame_area = float(h * w)
+        best = max(contours, key=cv.contourArea)
+        area = float(cv.contourArea(best))
+        if area / frame_area < cfg.min_area_frac:
+            return None
+        x, y, bw, bh = cv.boundingRect(best)
+        score = float(np.clip((area / frame_area) / max(cfg.full_area_frac, 1e-4), 0.0, 1.0))
+        return Detection(x=x / w, y=y / h, w=bw / w, h=bh / h, score=score, label="light")
+
+
 @dataclass
 class DetectorBundle:
-    """Both detectors, built from one vision config."""
+    """Every detector, built from one vision config."""
 
     person: PersonDetector
     food: FoodDetector
+    light: LightDetector
     scratch: dict = field(default_factory=dict)
