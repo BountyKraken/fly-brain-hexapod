@@ -104,6 +104,7 @@ class BrainRuntime:
                 cfg.viz,
                 threat_indices=self._indices_for(("threat", "loom")),
                 food_indices=self._indices_for(("food",)),
+                light_indices=self._indices_for(("light",)),
                 highlight_indices=self._readout_indices(),
                 seed=cfg.runtime.seed,
             )
@@ -145,12 +146,12 @@ class BrainRuntime:
         return np.concatenate(parts) if parts else np.zeros(0, dtype=np.int64)
 
     def drive_levels(self) -> dict[str, float]:
-        """How hard the threat and the food inputs are driven this frame, 0..1.
+        """How hard each sensory input is driven this frame, 0..1.
 
-        The visualiser colours a firing neuron red or green only while the input
-        it is downstream of is actually on.
+        The visualiser colours a firing neuron red, green or yellow only while
+        the input it is downstream of is actually on.
         """
-        levels = {"threat": 0.0, "food": 0.0}
+        levels = {"threat": 0.0, "food": 0.0, "light": 0.0}
         for b in self.injection.bindings:
             if not b.selection.size:
                 continue
@@ -159,6 +160,8 @@ class BrainRuntime:
                 key = "threat"
             elif driver.startswith("food"):
                 key = "food"
+            elif driver.startswith("light"):
+                key = "light"
             else:
                 continue
             level = b.last_rate_hz / max(b.group.max_rate_hz, 1e-6)

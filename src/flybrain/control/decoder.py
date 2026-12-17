@@ -48,6 +48,9 @@ class MotorCommand:
     rates_hz: dict[str, float] = field(default_factory=dict)
     #: Normalised readout levels, 0..1.
     levels: dict[str, float] = field(default_factory=dict)
+    #: While approaching: what is being approached, "food" or "light". Empty
+    #: otherwise. The behaviour is FORAGE either way.
+    target: str = ""
     t: float = 0.0
 
     def as_dict(self) -> dict:
@@ -69,9 +72,16 @@ class MotorDecoder:
     #: "feed" is the sugar-driven descending drive. In the real connectome sugar
     #: on the proboscis does not reach the walking DNs at all (see docs/model.md),
     #: so without it the robot would never forage on the real brain.
-    FORWARD_KEYS = ("forward", "walk", "feed")
-    TURN_LEFT_KEYS = ("turn_left", "steer_left", "feed_left")
-    TURN_RIGHT_KEYS = ("turn_right", "steer_right", "feed_right")
+    FORWARD_KEYS = ("forward", "walk", "feed", "light")
+    TURN_LEFT_KEYS = ("turn_left", "steer_left", "feed_left", "light_left")
+    TURN_RIGHT_KEYS = ("turn_right", "steer_right", "feed_right", "light_right")
+    #: What the robot is walking toward, by the readouts that say so. Both mean
+    #: "approach" and share the FORAGE state; this only decides what the HUD
+    #: calls it and which colour it uses.
+    APPROACH_KEYS = {
+        "food": ("feed", "feed_left", "feed_right", "forward", "walk"),
+        "light": ("light", "light_left", "light_right"),
+    }
     #: Optional: a left/right split of the escape drive, used to pick which way
     #: to run. Without them the robot simply backs straight off.
     ESCAPE_LEFT_KEYS = ("escape_left",)
@@ -162,6 +172,7 @@ class MotorDecoder:
                 forward=float(np.clip(forward * self.cfg.forward_gain, 0.0, 1.0)),
                 turn=turn,
                 intensity=forage,
+                target=self._target(levels),
             )
         elif self.behaviour is Behaviour.EXPLORE:
             # Slow walk on a drifting heading. Whatever the steering neurons are
@@ -182,6 +193,15 @@ class MotorDecoder:
         cmd.t = t
         self.command = cmd
         return cmd
+
+    def _target(self, levels: dict[str, float]) -> str:
+        """Which approach drive is loudest: "food", "light", or neither."""
+        best, name = 0.0, ""
+        for target, keys in self.APPROACH_KEYS.items():
+            level = self._best(levels, keys)
+            if level > best:
+                best, name = level, target
+        return name
 
     def _wander(self, dt: float) -> float:
         """Advance the wander heading: mean-reverting noise, kept within -1..1."""

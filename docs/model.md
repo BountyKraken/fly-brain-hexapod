@@ -88,6 +88,7 @@ literature on these circuits:
 | Looming person | LC4, LPLC2 | Lobula columnar neurons tuned to angular velocity and expansion; they drive the giant fibre (von Reyn et al. 2017; Ache et al. 2019; Klapoetke et al. 2017) |
 | Green object | Sugar GRNs | Stand-in for a sugar source: the fly has no colour-driven foraging pathway of this kind |
 | Ambient light (always on) | R1-6, R7, R8 | The photoreceptors. A fixed low rate, standing in for "it is not dark": it reaches the lamina and medulla and no descending neuron, so it keeps the brain working without steering the robot. This is what the EXPLORE state is made of |
+| A bright light | MeTu (all subtypes) | Medulla → anterior optic tubercle neurons: where "a bright cue, over there" leaves the optic lobe on the way to the compass and the steering neurons (Omoto et al. 2017; Timaeus et al. 2020; Hulse et al. 2021) |
 
 The sugar GRN drive is deliberately stronger on the right (315 Hz against
 150 Hz): the published set has 21 neurons on the left and 10 on the right, so
@@ -100,6 +101,7 @@ per side, not equal rate per neuron.
 | DNp09 | forward walking | Drives forward walking and freezing-to-walking transitions (Bidaye et al. 2020) |
 | DNa02 | turning | Steering, with a left/right asymmetry (Rayshubskiy et al. 2020) |
 | DNge031, DNge059, DNg103, DNge023, DNge042 | FORAGE ("food, go to it") | The descending neurons the sugar GRNs actually drive in this connectome |
+| DNpe014, DNpe017, DNpe019, DNpe027, DNp16, DNp51, DNge070 | FORAGE ("a light, go to it") | The descending neurons a one-sided MeTu drive actually reaches, and nothing else does |
 
 **Why there is a feeding readout at all.** DNp09 and DNa02 do not respond to
 sugar in the real brain, and that is not a bug in the model: a fly that tastes
@@ -110,6 +112,35 @@ at 0 Hz for looming. A robot has legs and no proboscis, so their drive is read
 as "food, go to it", and the left/right split steers. Before this, FORAGE was
 reachable on the synthetic brain (whose reflex arcs wire sugar straight to the
 walking DNs) and effectively unreachable on the real one.
+
+**Why the light input goes in at MeTu and not at the eye.** A walking fly steers
+toward light, and the pathway is known: photoreceptors → lamina → medulla →
+MeTu → anterior optic tubercle → TuBu → ring neurons → the central-complex
+compass → PFL3 → DNa02. This model cannot carry a signal along all of it. Driving
+R1-6/R7/R8 at 150 Hz on FlyWire 783 lights up the lamina and medulla (L1, L2,
+L3, Lai, Tm1, Tm2, Dm…) and reaches **no** descending neuron at all, however long
+it runs — the same wall the tonic ambient drive sits behind. Injecting at MeTu
+instead starts the signal part-way along the real pathway, and from there the
+connectome does the rest on its own: a one-sided MeTu drive reaches DNa02 on
+that side at 30–40 Hz, which is the fly's actual steering neuron, plus the seven
+descending neurons in the table. Those seven were picked by measurement, not by
+name: every one of them is silent for looming and silent for sugar. Most are
+from the recent whole-brain descending-neuron census and have no published
+behavioural role, so reading them as "walk toward it" is the same robot
+translation as the feeding readout above, and is flagged as such.
+
+The bright-light drive is a little stronger on the right (175 Hz against
+150 Hz), for the same reason as the sugar GRNs: 457 MeTu neurons on the left
+against 447 on the right, and the left ones reach the descending neurons more
+strongly, so equal rates make a light straight ahead read as a light on the
+left. Measured with a centred light, the two sides' readouts then sit at 0.55
+and 0.54 of full instead of 0.55 and 0.45.
+
+DNa02 is one neuron per side, and one neuron read over 10 ms of brain time is
+far too quantised to steer by: it swings a readout between 0 and 1 from frame to
+frame. That is why the light readout is also split left/right — those seven
+descending neurons are strongly lateralised (a light on the left leaves the
+right-hand ones at 0 Hz), so they carry the turn and DNa02 only adds to it.
 
 The EXPLORE state is not a readout: it is what the decoder does when no readout
 is calling for anything. The robot walks slowly on a heading that drifts at
@@ -129,7 +160,8 @@ while the brain is eating the GPU.
 * The **colour** is worked out per frame from what is driving the brain at that
   moment and the wiring: red if the neuron fired while the looming input was on
   *and* it sits within `viz.pathway_hops` excitatory synapses of that input,
-  green for the same with sugar, blue for every other neuron that fired. The
+  green for the same with sugar, yellow for the same with the bright-light
+  input, blue for every other neuron that fired. The
   pathway distances are a property of the connectome, computed once at startup;
   which colour wins is live.
 * So: the shapes, the positions, the timing and which neurons fire are the
@@ -147,6 +179,18 @@ while the brain is eating the GPU.
 
 ## References
 
+* Omoto, J. J. et al. (2017). Visual input to the *Drosophila* central complex
+  by developmentally and functionally distinct neuronal populations.
+  *Current Biology* **27**, 1098–1110.
+  doi:[10.1016/j.cub.2017.02.063](https://doi.org/10.1016/j.cub.2017.02.063)
+* Timaeus, L. et al. (2020). Parallel visual pathways with topographic versus
+  nontopographic organization connect the *Drosophila* eyes to the central brain.
+  *iScience* **23**, 101590.
+  doi:[10.1016/j.isci.2020.101590](https://doi.org/10.1016/j.isci.2020.101590)
+* Hulse, B. K. et al. (2021). A connectome of the *Drosophila* central complex
+  reveals network motifs suitable for flexible navigation and context-dependent
+  action selection. *eLife* **10**, e66039.
+  doi:[10.7554/eLife.66039](https://doi.org/10.7554/eLife.66039)
 * Shiu, P. K. et al. (2024). A *Drosophila* computational brain model reveals
   sensorimotor processing. *Nature* **634**, 210–219.
   doi:[10.1038/s41586-024-07763-9](https://doi.org/10.1038/s41586-024-07763-9).

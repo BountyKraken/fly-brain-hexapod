@@ -16,9 +16,12 @@ import numpy as np
 
 from ..config import VisionConfig
 from .cameras import CameraInfo, choose, list_cameras
-from .detectors import Detection, FoodDetector, PersonDetector, require_cv2
+from .detectors import Detection, FoodDetector, LightDetector, PersonDetector, require_cv2
 
-__all__ = ["Percept", "PerceptSource", "ScriptedVision", "VisionWorker"]
+__all__ = ["Percept", "PerceptSource", "ScriptedVision", "Step", "VisionWorker"]
+
+#: One phase of a scripted scene: how long it lasts, then the percept channels.
+Step = tuple[float, float, float, float, float, float, float, float]
 
 
 @dataclass
@@ -32,11 +35,15 @@ class Percept:
     threat_offset: float = 0.0
     food: float = 0.0
     food_offset: float = 0.0
+    #: A light source in view: bright, near-white, and where it is.
+    light: float = 0.0
+    light_offset: float = 0.0
     frame_index: int = 0
     ts: float = 0.0
     camera_fps: float = 0.0
     person_box: tuple[float, float, float, float] | None = None
     food_box: tuple[float, float, float, float] | None = None
+    light_box: tuple[float, float, float, float] | None = None
     #: BGR frame as captured (already resized / flipped). May be None.
     frame: np.ndarray | None = field(default=None, repr=False)
 
@@ -49,9 +56,13 @@ class Percept:
         """
         if name == "tonic":
             return 1.0
-        if name in {"threat", "loom", "food"}:
+        if name in {"threat", "loom", "food", "light"}:
             return float(getattr(self, name))
-        for base, offset in (("threat", self.threat_offset), ("food", self.food_offset)):
+        for base, offset in (
+            ("threat", self.threat_offset),
+            ("food", self.food_offset),
+            ("light", self.light_offset),
+        ):
             value = float(getattr(self, base))
             if name == f"{base}_left":
                 return value * (1.0 - offset) * 0.5
@@ -59,7 +70,8 @@ class Percept:
                 return value * (1.0 + offset) * 0.5
         raise KeyError(
             f"unknown percept channel {name!r}; valid: tonic, threat, threat_left, "
-            "threat_right, loom, food, food_left, food_right"
+            "threat_right, loom, food, food_left, food_right, light, light_left, "
+            "light_right"
         )
 
     def smoothed(self, previous: Percept, alpha: float, rise: float | None = None) -> Percept:
@@ -87,6 +99,8 @@ class Percept:
             threat_offset=blend_offset(previous.threat_offset, self.threat_offset, alpha),
             food=blend(previous.food, self.food),
             food_offset=blend_offset(previous.food_offset, self.food_offset, alpha),
+            light=blend(previous.light, self.light),
+            light_offset=blend_offset(previous.light_offset, self.light_offset, alpha),
         )
 
 
@@ -121,18 +135,20 @@ class ScriptedVision(PerceptSource):
     behavioural regression shows up as a test failure rather than a vibe.
     """
 
-    #: (duration_s, threat, loom, threat_offset, food, food_offset)
-    DEFAULT_SCRIPT: tuple[tuple[float, float, float, float, float, float], ...] = (
-        (1.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-        (2.0, 0.0, 0.0, 0.0, 0.9, -0.6),
-        (2.0, 0.0, 0.0, 0.0, 0.9, 0.6),
-        (1.5, 1.0, 1.0, 0.1, 0.9, 0.6),
-        (1.5, 0.0, 0.0, 0.0, 0.0, 0.0),
+    #: (duration_s, threat, loom, threat_offset, food, food_offset, light, light_offset)
+    DEFAULT_SCRIPT: tuple[Step, ...] = (
+        (1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        (2.0, 0.0, 0.0, 0.0, 0.9, -0.6, 0.0, 0.0),
+        (2.0, 0.0, 0.0, 0.0, 0.9, 0.6, 0.0, 0.0),
+        (1.5, 1.0, 1.0, 0.1, 0.9, 0.6, 0.0, 0.0),
+        (1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        (2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.9, 0.5),
+        (1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
     )
 
     def __init__(
         self,
-        script: tuple[tuple[float, float, float, float, float, float], ...] | None = None,
+        script: tuple[Step, ...] | None = None,
         *,
         clock=time.perf_counter,
         loop: bool = True,
@@ -168,7 +184,7 @@ class ScriptedVision(PerceptSource):
             if elapsed < acc:
                 step = candidate
                 break
-        _, threat, loom, t_off, food, f_off = step
+        _, threat, loom, t_off, food, f_off, light, l_off = step
         self._index += 1
         return Percept(
             threat=threat,
@@ -176,6 +192,8 @@ class ScriptedVision(PerceptSource):
             threat_offset=t_off,
             food=food,
             food_offset=f_off,
+            light=light,
+            light_offset=l_off,
             frame_index=self._index,
             ts=now,
         )
@@ -380,6 +398,7 @@ class VisionWorker(PerceptSource):
         cv = require_cv2()
         person = PersonDetector(self.cfg.person)
         food = FoodDetector(self.cfg.food)
+        light = LightDetector(self.cfg.light)
         last = Percept()
         t_fps = time.perf_counter()
         frames_at_mark = 0
@@ -411,10 +430,12 @@ class VisionWorker(PerceptSource):
 
             person_det, loom = person.detect(frame, now)
             food_det = food.detect(frame)
+            light_det = light.detect(frame)
             percept = _assemble(
                 frame,
                 person_det,
                 food_det,
+                light_det,
                 loom,
                 self._frames,
                 now,
@@ -432,6 +453,7 @@ def _assemble(
     frame: np.ndarray,
     person_det: Detection | None,
     food_det: Detection | None,
+    light_det: Detection | None,
     loom: float,
     frame_index: int,
     ts: float,
@@ -456,17 +478,28 @@ def _assemble(
         food_offset = food_det.offset
         food_box = (food_det.x, food_det.y, food_det.w, food_det.h)
 
+    light = 0.0
+    light_offset = 0.0
+    light_box = None
+    if light_det is not None:
+        light = light_det.score
+        light_offset = light_det.offset
+        light_box = (light_det.x, light_det.y, light_det.w, light_det.h)
+
     return Percept(
         threat=threat,
         loom=loom,
         threat_offset=threat_offset,
         food=food,
         food_offset=food_offset,
+        light=light,
+        light_offset=light_offset,
         frame_index=frame_index,
         ts=ts,
         camera_fps=fps,
         person_box=person_box,
         food_box=food_box,
+        light_box=light_box,
         frame=frame,
     )
 

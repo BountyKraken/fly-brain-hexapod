@@ -6,8 +6,10 @@ connectome, wired to a webcam on one end and a hexapod on the other.
 A person leaning into the camera drives the looming-detector neurons (LC4,
 LPLC2), which drive the giant fibre (DNp01), which the decoder reads as **escape**.
 A green object drives the sugar pathway, which drives the steering and
-forward-walking descending neurons, which comes out as **forage**. Nothing in
-between is hand-written: the signal goes through the real wiring diagram,
+forward-walking descending neurons, which comes out as **forage**. A bright
+light drives the MeTu neurons that carry a visual cue out of the optic lobe,
+which reach DNa02, the fly's steering neuron, and the robot walks toward it.
+Nothing in between is hand-written: the signal goes through the real wiring diagram,
 139,000 neurons and ~50 million synapses of it, simulated as leaky
 integrate-and-fire neurons at a 0.1 ms timestep.
 
@@ -141,7 +143,7 @@ spiked — at 0.1 ms steps roughly a hundred of 139,000 neurons fire per step, s
 a full sparse mat-vec would be ~99.9% multiplications by zero. That reference
 mat-vec is still in the code and the tests assert the two agree.
 
-**Sensory injection.** Percept channels (`threat_left`, `food_right`, …) drive
+**Sensory injection.** Percept channels (`threat_left`, `food_right`, `light_left`, …) drive
 named populations with Poisson input. Populations are declared in the config by
 cell type, class and side, resolved at startup, and **reported** — a cell type
 that matches zero neurons is printed at launch instead of producing a brain that
@@ -150,7 +152,8 @@ mysteriously never moves.
 **Motor decoding.** Descending-neuron populations are smoothed into rates and run
 through a small state machine with separate on/off thresholds, a minimum dwell
 time and a post-escape hold. Without hysteresis the rates cross any single
-threshold several times a second and the robot just vibrates. With nothing to
+threshold several times a second and the robot just vibrates. A light is approached the same way food is — same FORAGE state, and the HUD
+says which one it is walking toward. With nothing to
 run from and nothing to walk to, the robot does not stop: it **explores**,
 walking slowly on a heading that drifts at random and is nudged by the steering
 neurons. The camera side has its own hysteresis — a blob has to hold still
@@ -168,8 +171,8 @@ lobes either side, central brain in the middle) — the camera never rotates, on
 purpose — with one pixel per neuron, three for the wired populations. Every
 neuron is grey at rest, and lights up only when it actually spikes. The colour
 says why it is firing, worked out live: **red** while the looming input is on
-and the neuron is downstream of it, **green** for the sugar input, **blue** for
-a neuron firing for any other reason — the brain's own business while it
+and the neuron is downstream of it, **green** for the sugar input, **yellow**
+for the bright-light input, **blue** for a neuron firing for any other reason — the brain's own business while it
 explores. The colours are pushed to full strength so they read on a laptop
 outdoors (`viz.active_gain`, `viz.glow`, `viz.glow_sensitivity`); press `b` in
 the brain window for the softer indoor look. Resize the window and the view
@@ -181,9 +184,9 @@ What is real and what is styling is spelled out in
 short version: positions, spikes and timing are the simulation, the colour is a
 label for why, and the glow, trail and silhouette are decoration.
 
-| idle | food | threat |
-| --- | --- | --- |
-| ![idle](docs/img/brain_idle.png) | ![food](docs/img/brain_food.png) | ![threat](docs/img/brain_threat.png) |
+| idle | food | threat | light |
+| --- | --- | --- | --- |
+| ![idle](docs/img/brain_idle.png) | ![food](docs/img/brain_food.png) | ![threat](docs/img/brain_threat.png) | ![light](docs/img/brain_light.png) |
 
 ## Performance
 
@@ -265,6 +268,15 @@ Stated plainly, because this is the kind of project that invites overclaiming:
 * **"Green means food" is made up.** A fly has no colour-driven foraging pathway
   of this kind. It is in here because a webcam can find green blobs on a CPU
   while the brain eats the GPU.
+* **Walking toward a light is real; this shortcut to it is not.** Flies do walk
+  toward light, through photoreceptors → medulla → MeTu → anterior optic
+  tubercle → ring neurons → the central-complex compass → steering. This model
+  cannot carry a signal that far: a 150 Hz drive on the photoreceptors dies out
+  in the medulla and reaches no descending neuron. So the bright-light input is
+  injected at MeTu, part-way along the real pathway, and the rest of it — to
+  DNa02 and to a handful of descending neurons that fire for nothing else — is
+  the connectome's own wiring. Most of those descending neurons have no
+  published behaviour. [docs/model.md](docs/model.md#behavioural-mapping)
 * **Sugar GRNs are a hand-carried list.** "Sugar GRN" is not a FlyWire
   annotation; Shiu et al. derived that population by clustering. The config
   carries their 31 IDs, moved to release 783. See [docs/data.md](docs/data.md).
@@ -285,7 +297,7 @@ Stated plainly, because this is the kind of project that invites overclaiming:
 
 ```bash
 pip install -e ".[dev]"   # in its own venv: .[dev] swaps in headless OpenCV
-pytest                 # 97 tests, CPU only (one more runs on CUDA), no data required
+pytest                 # 130 tests, CPU only (one more runs on CUDA), no data required
 ruff check . && ruff format --check .
 mypy
 ```
@@ -294,7 +306,8 @@ Tests cover the integrator against its analytic solution, the delay line to the
 exact step, refractory timing, the two routers against each other, the FlyWire
 converter end to end on fixture tables, decoder hysteresis, gait phasing, the UDP
 packet over a loopback socket, and the full loop's behaviour (threat → escape,
-food → forage with the correct turn direction, threat suppressing foraging).
+food → forage with the correct turn direction, a light approached and steered
+toward, threat suppressing foraging and beating a light).
 
 ## Credits and licence
 

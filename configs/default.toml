@@ -79,6 +79,15 @@ val_min = 50
 min_area_frac = 0.004
 full_area_frac = 0.09
 
+# A light source: near-white, and far brighter than the rest of the frame. Both
+# thresholds matter -- "the brightest thing in view" is always something.
+[vision.light]
+val_min = 225
+above_median = 70
+sat_max = 90
+min_area_frac = 0.0015
+full_area_frac = 0.05
+
 # ----------------------------------------------------------------------------
 # Sensory injection: percept channel -> Poisson drive on a named population.
 # ----------------------------------------------------------------------------
@@ -162,6 +171,34 @@ cell_types = ["R1-6", "R7", "R8"]
 driver = "tonic"
 max_rate_hz = 18.0
 
+# A bright light -> MeTu neurons, the medulla cells that carry a bright visual
+# cue out of the optic lobe to the anterior optic tubercle, and from there,
+# through TuBu and the ring neurons, to the fly's compass and its steering
+# descending neurons (Omoto et al. 2017, Timaeus et al. 2020, Hulse et al. 2021).
+# Driving the photoreceptors harder does not do this: on FlyWire 783 a 150 Hz
+# drive on R1-6/R7/R8 dies out in the lamina and medulla and reaches no
+# descending neuron at all (that is what the tonic ambient drive above is for).
+# MeTu is the first place in the pathway where "there is a light over there"
+# exists as a signal, which is why it is the input, and a one-sided MeTu drive
+# does reach DNa02, the steering neuron.
+[[injection.groups]]
+name = "bright_left"
+cell_types = ["MeTu*"]
+side = "left"
+driver = "light_left"
+max_rate_hz = 150.0
+
+[[injection.groups]]
+name = "bright_right"
+cell_types = ["MeTu*"]
+side = "right"
+driver = "light_right"
+# A little harder than the left, for the same reason as sugar_right: the two
+# halves of the dataset are not mirror images (457 MeTu neurons on the left, 447
+# on the right, and the left ones reach the descending neurons more strongly), so
+# equal rates would make a light straight ahead read as a light on the left.
+max_rate_hz = 175.0
+
 # ----------------------------------------------------------------------------
 # Motor readout: descending neuron populations -> behaviour.
 # Names the decoder understands: escape, escape_left, escape_right, forward,
@@ -211,6 +248,35 @@ full_rate_hz = 60.0
 [[decoder.readouts]]
 name = "feed_right"
 cell_types = ["DNge031", "DNge059", "DNg103", "DNge023", "DNge042"]
+side = "right"
+full_rate_hz = 60.0
+
+# The descending neurons a one-sided MeTu (bright light) drive reaches on
+# FlyWire 783, and only that drive: every one of them is silent for looming and
+# for sugar (measured, not assumed). Most are from the recent whole-brain DN
+# census and have no published behaviour, so this is read as "there is a light,
+# go to it" for the same reason as "feed" above: the robot has legs, and this is
+# what the light pathway actually puts on the neck connective. The turn comes
+# from DNa02 below, which the light drive also reaches -- that one *is* the
+# fly's known steering neuron.
+[[decoder.readouts]]
+name = "light"
+cell_types = ["DNpe014", "DNpe017", "DNpe019", "DNpe027", "DNp16", "DNp51", "DNge070"]
+full_rate_hz = 60.0
+
+# These are strongly one-sided -- a light on the left drives the left ones and
+# leaves the right ones silent -- so they steer as well as drive the walk. DNa02
+# is one neuron per side, which read over 10 ms of brain time is far too noisy to
+# steer by on its own.
+[[decoder.readouts]]
+name = "light_left"
+cell_types = ["DNpe014", "DNpe017", "DNpe019", "DNpe027", "DNp16", "DNp51", "DNge070"]
+side = "left"
+full_rate_hz = 60.0
+
+[[decoder.readouts]]
+name = "light_right"
+cell_types = ["DNpe014", "DNpe017", "DNpe019", "DNpe027", "DNp16", "DNp51", "DNge070"]
 side = "right"
 full_rate_hz = 60.0
 

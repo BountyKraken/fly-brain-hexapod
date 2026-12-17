@@ -5,6 +5,7 @@
    webcam ──────────────▶ vision thread                            │
                         │   MOG2 motion blob ──▶ threat + looming  │
                         │   HSV green blob   ──▶ food + offset     │
+                        │   bright white blob ─▶ light + offset    │
                         └───────────────┬──────────────────────────┘
                                         │ Percept (0..1 channels,
                                         │ newest only, never queued)
@@ -12,7 +13,8 @@
                         ┌──────────────────────────────────────────┐
                         │ injection map                            │
                         │   percept channel ──▶ Poisson rate on a  │
-                        │   named population (LC4/LPLC2, sugar GRN) │
+                        │   named population (LC4/LPLC2, sugar     │
+                        │   GRN, MeTu, photoreceptors)             │
                         └───────────────┬──────────────────────────┘
                                         │ rate vector (Hz per driven neuron)
                                         ▼

@@ -33,6 +33,11 @@ def test_channel_splits_by_horizontal_offset():
     assert food.channel("food_left") == pytest.approx(0.2)
     assert food.channel("tonic") == 1.0
 
+    light = Percept(light=1.0, light_offset=-0.5)
+    assert light.channel("light_left") == pytest.approx(0.75)
+    assert light.channel("light_right") == pytest.approx(0.25)
+    assert light.channel("light") == pytest.approx(1.0)
+
 
 def test_unknown_channel_is_an_error():
     with pytest.raises(KeyError, match="unknown percept channel"):
@@ -40,10 +45,11 @@ def test_unknown_channel_is_an_error():
 
 
 def test_percept_smoothing_blends_toward_the_new_value():
-    old = Percept(threat=1.0, food=1.0)
-    new = Percept(threat=0.0, food=0.0)
+    old = Percept(threat=1.0, food=1.0, light=1.0)
+    new = Percept(threat=0.0, food=0.0, light=0.0)
     blended = new.smoothed(old, 0.75)
     assert blended.threat == pytest.approx(0.75)
+    assert blended.light == pytest.approx(0.75)
     assert new.smoothed(old, 0.0).threat == 0.0
 
 
@@ -114,6 +120,9 @@ def _decoder(small_brain, **kwargs) -> MotorDecoder:
             Readout(name="forward", cell_types=["DNp09"], full_rate_hz=50.0),
             Readout(name="turn_left", cell_types=["DNa02"], side="left", full_rate_hz=45.0),
             Readout(name="turn_right", cell_types=["DNa02"], side="right", full_rate_hz=45.0),
+            Readout(name="light", cell_types=["DNpe014"], full_rate_hz=60.0),
+            Readout(name="light_left", cell_types=["DNpe014"], side="left", full_rate_hz=60.0),
+            Readout(name="light_right", cell_types=["DNpe014"], side="right", full_rate_hz=60.0),
         ],
         smoothing=0.0,
         **kwargs,
@@ -161,6 +170,33 @@ def test_steering_neurons_pull_the_wander(small_brain):
     cmd = _settle(dec, {"forward": 0.0, "turn_left": 5.0, "turn_right": 0.0})
     assert cmd.behaviour is Behaviour.EXPLORE
     assert cmd.turn < 0
+
+
+def test_light_is_walked_toward_like_food(small_brain):
+    """A light drive puts the robot in FORAGE, walking and steering toward it,
+    and says what it is walking toward."""
+    dec = _decoder(small_brain)
+    cmd = _settle(dec, {"light": 40.0, "light_left": 10.0, "light_right": 55.0})
+    assert cmd.behaviour is Behaviour.FORAGE
+    assert cmd.target == "light"
+    assert cmd.forward > 0.3
+    assert cmd.turn > 0.2  # the light is on the right
+
+    mirrored = _settle(dec, {"light": 40.0, "light_left": 55.0, "light_right": 10.0})
+    assert mirrored.turn < -0.2
+
+
+def test_what_is_being_approached_is_named(small_brain):
+    dec = _decoder(small_brain)
+    assert _settle(dec, {"forward": 50.0}).target == "food"
+    assert _settle(dec, {"escape": 80.0}).target == ""
+
+
+def test_escape_beats_a_light(small_brain):
+    dec = _decoder(small_brain)
+    cmd = _settle(dec, {"escape": 80.0, "light": 60.0, "light_right": 60.0})
+    assert cmd.behaviour is Behaviour.ESCAPE
+    assert cmd.forward == -1.0
 
 
 def test_escape_overrides_foraging(small_brain):
@@ -215,7 +251,7 @@ def test_decoder_reads_population_rates_from_the_engine(small_brain, small_confi
     net = LIFNetwork(small_brain, small_config.lif, device="cpu", seed=0)
     dec = MotorDecoder(small_config, Registry(small_brain))
     rates = dec.read_rates(net, window_ms=10.0)
-    assert set(rates) == {"escape", "forward", "turn_left", "turn_right"}
+    assert set(rates) == {r.name for r in small_config.decoder.readouts}
     assert all(v == 0.0 for v in rates.values())
 
 

@@ -21,9 +21,9 @@ What is real and what is styling, so nobody has to guess:
   inputs are being driven *right now*, and whether the neuron sits within
   ``pathway_hops`` excitatory synapses downstream of them (a fixed property of
   the wiring). Red: firing while the looming input is on, and downstream of it.
-  Green: the same for the sugar input. Blue: firing for any other reason. So a
-  neuron that is downstream of looming but fires while only food is in view is
-  not painted red.
+  Green: the same for the sugar input. Yellow: the same for the bright-light
+  input. Blue: firing for any other reason. So a neuron that is downstream of
+  looming but fires while only food is in view is not painted red.
 * Styling on top: the soft glow under active regions, the fading trail, and the
   faint grey silhouette. ``max_points`` draws a random, fixed subset of neurons
   (plus every population the config wires up) when the brain is bigger than that.
@@ -42,6 +42,7 @@ of sitting in a corner.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -60,6 +61,7 @@ __all__ = [
     "EXPLORE",
     "FOOD",
     "HUD_WIDTH",
+    "LIGHT",
     "NONE",
     "THREAT",
     "BrainView",
@@ -67,6 +69,7 @@ __all__ = [
     "mirror_mask",
     "pathway_labels",
     "pathway_reach",
+    "reach_maps",
     "symmetry_axis",
 ]
 
@@ -83,6 +86,7 @@ class Palette:
     threat: tuple[int, int, int] = (40, 40, 255)
     food: tuple[int, int, int] = (70, 255, 60)
     explore: tuple[int, int, int] = (255, 150, 30)
+    light: tuple[int, int, int] = (40, 235, 255)
     text: tuple[int, int, int] = (215, 215, 215)
     dim_text: tuple[int, int, int] = (120, 120, 125)
     panel: tuple[int, int, int] = (32, 32, 36)
@@ -97,9 +101,14 @@ HUD_WIDTH = 300
 #: b key switches to and back from the configured, brighter values.
 INDOOR_LOOK = (0.9, 1.0, 6.0)
 
-#: Pathway labels. NONE is "on neither pathway" in the static labels; a live
-#: neuron that is not explained by an active input is drawn as EXPLORE.
-NONE, THREAT, FOOD, EXPLORE = 0, 1, 2, 3
+#: Pathway labels. NONE is "on no pathway" in the static labels; a live neuron
+#: that is not explained by an active input is drawn as EXPLORE.
+NONE, THREAT, FOOD, EXPLORE, LIGHT = 0, 1, 2, 3, 4
+
+#: Pathway classes that an input drives, and the drive key that switches each
+#: one on. Order breaks ties: a neuron reached equally by two live inputs takes
+#: the first, so a threat is never drawn as anything else.
+PATHWAYS: tuple[tuple[int, str], ...] = ((THREAT, "threat"), (FOOD, "food"), (LIGHT, "light"))
 
 #: An input counts as on above this fraction of its maximum drive rate.
 DRIVE_ON = 0.02
@@ -116,8 +125,10 @@ _MAX_ROWS_PER_HOP = 40000
 #: size and scaled down by the window system.
 MIN_SIZE = (320, 240)
 
-#: Rows of text the HUD usually needs, used to keep the brain clear of it.
-_HUD_ROWS = 20
+#: Rows of text the HUD usually needs, used to keep the brain clear of it: the
+#: mode, the drive line, one per readout (twelve in the shipped config), one per
+#: percept bar and one per line of run stats.
+_HUD_ROWS = 26
 
 
 def _spread(conn: Connectome, sources: np.ndarray, hops: int) -> np.ndarray:
@@ -161,29 +172,38 @@ def _spread(conn: Connectome, sources: np.ndarray, hops: int) -> np.ndarray:
     return reach
 
 
+def reach_maps(
+    conn: Connectome,
+    sources: Sequence[np.ndarray | None],
+    hops: int = 2,
+) -> list[np.ndarray]:
+    """How strongly each neuron is reached from each of several inputs.
+
+    Each input spreads unit mass from its injected population through ``hops``
+    excitatory synapses; the result is scaled so that input's peak is 1. The
+    injected populations themselves are always 1.
+    """
+    empty = np.zeros(0, dtype=np.int64)
+    out = []
+    for given in sources:
+        rows = np.asarray(given if given is not None else empty, dtype=np.int64)
+        reach = _spread(conn, rows, hops)
+        peak = reach.max() if reach.size else 0.0
+        rel = (reach / peak if peak > 0 else reach).astype(np.float32)
+        rel[rows] = 1.0
+        out.append(rel)
+    return out
+
+
 def pathway_reach(
     conn: Connectome,
     threat_indices: np.ndarray | None,
     food_indices: np.ndarray | None,
     hops: int = 2,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """How strongly each neuron is reached from the looming and the sugar inputs.
-
-    Each pathway spreads unit mass from its injected population through
-    ``hops`` excitatory synapses; the result is scaled so the pathway's peak is 1.
-    The injected populations themselves are always 1.
-    """
-    empty = np.zeros(0, dtype=np.int64)
-    threat = np.asarray(threat_indices if threat_indices is not None else empty, dtype=np.int64)
-    food = np.asarray(food_indices if food_indices is not None else empty, dtype=np.int64)
-    out = []
-    for sources in (threat, food):
-        reach = _spread(conn, sources, hops)
-        peak = reach.max() if reach.size else 0.0
-        rel = (reach / peak if peak > 0 else reach).astype(np.float32)
-        rel[sources] = 1.0
-        out.append(rel)
-    return out[0], out[1]
+    """Reach of the looming and the sugar inputs. See :func:`reach_maps`."""
+    threat, food = reach_maps(conn, (threat_indices, food_indices), hops)
+    return threat, food
 
 
 def pathway_labels(
@@ -304,6 +324,7 @@ class BrainView:
         *,
         threat_indices: np.ndarray | None = None,
         food_indices: np.ndarray | None = None,
+        light_indices: np.ndarray | None = None,
         highlight_indices: np.ndarray | None = None,
         palette: Palette | None = None,
         seed: int = 0,
@@ -331,7 +352,9 @@ class BrainView:
         # Always draw the populations the config cares about, even if the
         # subsample or the trimming below would drop them.
         forced_parts = [
-            a for a in (threat_indices, food_indices, highlight_indices) if a is not None
+            a
+            for a in (threat_indices, food_indices, light_indices, highlight_indices)
+            if a is not None
         ]
         forced = (
             np.unique(np.concatenate(forced_parts).astype(np.int64))
@@ -366,31 +389,45 @@ class BrainView:
         # -- per-neuron colour (classic style) ------------------------------------------
         colours = np.tile(np.array(self.palette.rest, dtype=np.float32), (self.visible.size, 1))
         local = {int(g): i for i, g in enumerate(self.visible.tolist())}
-        self._threat_rows = self._rows(threat_indices, local)
-        self._food_rows = self._rows(food_indices, local)
-        colours[self._threat_rows] = np.array(self.palette.threat, dtype=np.float32)
-        colours[self._food_rows] = np.array(self.palette.food, dtype=np.float32)
+        #: Rows of the drawn neurons each input is injected into, by class.
+        self._input_rows = {
+            THREAT: self._rows(threat_indices, local),
+            FOOD: self._rows(food_indices, local),
+            LIGHT: self._rows(light_indices, local),
+        }
+        for cls, colour in (
+            (THREAT, self.palette.threat),
+            (FOOD, self.palette.food),
+            (LIGHT, self.palette.light),
+        ):
+            colours[self._input_rows[cls]] = np.array(colour, dtype=np.float32)
         self.colours = colours / 255.0
 
         highlight_rows = self._rows(highlight_indices, local)
         self.is_highlight = np.zeros(self.visible.size, dtype=bool)
-        self.is_highlight[self._threat_rows] = True
-        self.is_highlight[self._food_rows] = True
+        for rows in self._input_rows.values():
+            self.is_highlight[rows] = True
         self.is_highlight[highlight_rows] = True
 
         # -- anatomical style: how far each neuron is from each input ----------------------
         if self.anatomical:
-            t_rel, f_rel = pathway_reach(
-                conn, threat_indices, food_indices, hops=self.cfg.pathway_hops
+            maps = reach_maps(
+                conn,
+                (threat_indices, food_indices, light_indices),
+                hops=self.cfg.pathway_hops,
             )
-            self._reach_t = t_rel[self.visible]
-            self._reach_f = f_rel[self.visible]
-            labels = np.full(self.visible.size, NONE, dtype=np.int8)
+            #: How strongly each drawn neuron is reached from each input.
+            self._reach = {cls: m[self.visible] for (cls, _), m in zip(PATHWAYS, maps, strict=True)}
             share = float(self.cfg.pathway_min_share)
-            labels[(self._reach_t >= share) & (self._reach_t >= self._reach_f)] = THREAT
-            labels[(self._reach_f >= share) & (self._reach_f > self._reach_t)] = FOOD
-            labels[self._threat_rows] = THREAT
-            labels[self._food_rows] = FOOD
+            labels = np.full(self.visible.size, NONE, dtype=np.int8)
+            best = np.zeros(self.visible.size, dtype=np.float32)
+            for cls, _ in PATHWAYS:
+                reach = self._reach[cls]
+                win = (reach >= share) & (reach > best)
+                labels[win] = cls
+                best[win] = reach[win]
+            for cls, _ in PATHWAYS:
+                labels[self._input_rows[cls]] = cls
             #: Static pathway label of each drawn neuron, by wiring alone.
             self.labels = labels
             self._rest = np.array(self.palette.rest, dtype=np.float32) / 255.0
@@ -401,6 +438,7 @@ class BrainView:
                         np.array(self.palette.threat, dtype=np.float32),
                         np.array(self.palette.food, dtype=np.float32),
                         np.array(self.palette.explore, dtype=np.float32),
+                        np.array(self.palette.light, dtype=np.float32),
                     ]
                 )
                 / 255.0
@@ -520,8 +558,8 @@ class BrainView:
         # other two drop below the resting grey, so a lit neuron is pure red,
         # green or blue rather than a pinkish, minty or icy grey.
         rest = self._rest * float(cfg.rest_level)
-        scale = np.array([1.0, gain, gain, gain], dtype=np.float32)[:, None]
-        #: (tint - rest) per live label, NONE / THREAT / FOOD / EXPLORE.
+        scale = np.array([1.0, gain, gain, gain, gain], dtype=np.float32)[:, None]
+        #: (tint - rest) per live label, NONE / THREAT / FOOD / EXPLORE / LIGHT.
         self._class_delta = ((self._tints - rest) * np.maximum(scale, 0.0)).astype(np.float32)
 
     # -- setup helpers ---------------------------------------------------------------
@@ -639,9 +677,9 @@ class BrainView:
         """Render one frame. ``rates_hz`` is the per-neuron rate for all neurons.
 
         ``drive`` is how hard each input is being driven right now, 0..1, under
-        the keys ``"threat"`` and ``"food"``. It decides which colour a firing
-        neuron gets. Without it every input counts as on, so colours follow the
-        wiring alone.
+        the keys ``"threat"``, ``"food"`` and ``"light"``. It decides which colour
+        a firing neuron gets. Without it every input counts as on, so colours
+        follow the wiring alone.
         """
         cfg = self.cfg
         h, w = self.h, self.w
@@ -721,28 +759,24 @@ class BrainView:
         """Colour class of the drawn neurons ``rows`` that fired this frame.
 
         THREAT when the looming input is on and the neuron is downstream of it,
-        FOOD likewise for sugar (whichever input reaches it more strongly wins
-        when both are on), EXPLORE otherwise.
+        FOOD likewise for sugar and LIGHT for the bright-light input (the one
+        that reaches it most strongly wins when several are on), EXPLORE when no
+        active input explains it.
         """
         share = float(self.cfg.pathway_min_share)
-        if drive is None:
-            t_level = f_level = 1.0
-        else:
-            t_level = float(drive.get("threat", 0.0))
-            f_level = float(drive.get("food", 0.0))
         lab = np.full(rows.size, EXPLORE, dtype=np.int8)
-        t_on = t_level > DRIVE_ON
-        f_on = f_level > DRIVE_ON
-        if not (t_on or f_on) or rows.size == 0:
+        if rows.size == 0:
             return lab
-        reach_t = self._reach_t[rows]
-        reach_f = self._reach_f[rows]
-        t_ok = (reach_t >= share) if t_on else np.zeros(rows.size, dtype=bool)
-        f_ok = (reach_f >= share) if f_on else np.zeros(rows.size, dtype=bool)
-        st = reach_t * t_level
-        sf = reach_f * f_level
-        lab[t_ok & (~f_ok | (st >= sf))] = THREAT
-        lab[f_ok & (~t_ok | (sf > st))] = FOOD
+        best = np.zeros(rows.size, dtype=np.float32)
+        for cls, key in PATHWAYS:
+            level = 1.0 if drive is None else float(drive.get(key, 0.0))
+            if level <= DRIVE_ON:
+                continue
+            reach = self._reach[cls][rows]
+            score = reach * level
+            win = (reach >= share) & (score > best)
+            lab[win] = cls
+            best[win] = score[win]
         return lab
 
     def _render_anatomical(self, bright: np.ndarray, drive: dict[str, float] | None) -> np.ndarray:
@@ -823,6 +857,7 @@ class BrainView:
         for lab, colour, gain in (
             (THREAT, self.palette.threat, 1.0),
             (FOOD, self.palette.food, 1.0),
+            (LIGHT, self.palette.light, 1.0),
             (EXPLORE, self.palette.explore, EXPLORE_GLOW),
         ):
             sel = rows[labels == lab]
@@ -893,7 +928,7 @@ class BrainView:
         def px(v: float) -> int:
             return round(v * k)
 
-        rows = 7 + len(extra) + (len(command.levels) if command else 0)
+        rows = 8 + len(extra) + (len(command.levels) if command else 0)
         self._panel(frame, 0, 0, px(HUD_WIDTH), min(px(36 + rows * 17), frame.shape[0]))
         y = px(26)
 
@@ -904,9 +939,11 @@ class BrainView:
             Behaviour.EXPLORE: p.explore,
             Behaviour.IDLE: p.text,
         }[mode]
-        cv2.putText(
-            frame, f"{mode.value}", (px(16), y), font, 0.8 * k, mode_colour, 2 * thin, cv2.LINE_AA
-        )
+        label = mode.value
+        if mode is Behaviour.FORAGE and command is not None and command.target == "light":
+            # Same behaviour, different thing being walked toward.
+            label, mode_colour = "FORAGE light", p.light
+        cv2.putText(frame, label, (px(16), y), font, 0.8 * k, mode_colour, 2 * thin, cv2.LINE_AA)
         y += px(26)
 
         if command is not None:
@@ -923,7 +960,12 @@ class BrainView:
             y += px(20)
             for name, level in sorted(command.levels.items()):
                 rate = command.rates_hz.get(name, 0.0)
-                colour = p.threat if "escape" in name else p.food
+                if "escape" in name:
+                    colour = p.threat
+                elif "light" in name:
+                    colour = p.light
+                else:
+                    colour = p.food
                 self._bar(frame, px(16), y, px(150), px(8), level, colour)
                 cv2.putText(
                     frame,
@@ -943,6 +985,7 @@ class BrainView:
                 ("threat", percept.threat, p.threat),
                 ("loom", percept.loom, p.threat),
                 ("food", percept.food, p.food),
+                ("light", percept.light, p.light),
             ):
                 self._bar(frame, px(16), y, px(150), px(8), value, colour)
                 cv2.putText(
@@ -997,6 +1040,7 @@ class BrainView:
         for box, colour in (
             (percept.person_box, self.palette.threat),
             (percept.food_box, self.palette.food),
+            (percept.light_box, self.palette.light),
         ):
             if box is None:
                 continue
