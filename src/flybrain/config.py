@@ -63,7 +63,9 @@ class RuntimeConfig:
     #: FlyWire brain can fall into self-sustaining activity (mushroom body and
     #: antennal lobe locking each other on) that silences the escape neurons;
     #: the model has no spontaneous activity, so firing with no input that
-    #: outlasts this window is that state, not a response to anything.
+    #: outlasts this window is that state, not a response to anything. The
+    #: descending neurons still calling for escape or approach after the window
+    #: counts too (a light can leave the light DNs on at a near-normal rate).
     idle_reset_ms: float = 300.0
     #: Whole-brain mean rate (Hz per neuron) that counts as "still firing".
     idle_reset_hz: float = 0.01

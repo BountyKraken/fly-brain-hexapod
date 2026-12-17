@@ -252,10 +252,14 @@ Stated plainly, because this is the kind of project that invites overclaiming:
 * **The full brain can lock itself on.** After a run of food and threat input
   the FlyWire network can fall into self-sustaining firing (Kenyon cells and
   antennal lobe local neurons, about 4 Hz across the whole brain) that silences
-  the giant fibre. `runtime.idle_reset_ms` puts the brain back to rest once
-  nothing has been driven for 300 ms of brain time and it is still firing;
-  escape works again straight after. It does not catch the state while a
-  threat stays in view the whole time.
+  the giant fibre. A light, or food, can also leave the light / feeding
+  descending neurons firing for good at a near-normal whole-brain rate, so the
+  robot keeps "approaching" nothing and a looming threat no longer gets through.
+  `runtime.idle_reset_ms` puts the brain back to rest once nothing has been
+  driven for 300 ms of brain time and it is either still firing well above its
+  tonic level or its descending neurons are still calling for escape or
+  approach; escape works again straight after. It does not catch the state
+  while a stimulus stays in view the whole time.
 * **Food does not reach the walking neurons at all**, and that is the biology: a
   fly that tastes sugar extends its proboscis, it does not walk. Sugar leaves
   DNp09 and DNa02 at 0 Hz, so FORAGE is decoded from the descending neurons the

@@ -202,7 +202,8 @@ internal static class FlyBrainLauncher
         if (args.Length == 0)
         {
             Console.Error.WriteLine("Press q or Esc in the brain window, or Ctrl+C here, to stop.");
-            Console.Error.WriteLine("In the brain window: c switches camera, b switches bright/indoor colours.");
+            Console.Error.WriteLine("In the brain window: c switches camera, b switches bright/indoor colours,");
+            Console.Error.WriteLine("f toggles fullscreen.");
         }
         Console.Error.WriteLine();
 
