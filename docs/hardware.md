@@ -91,5 +91,6 @@ model_path = "models/face_detection_yunet_2023mar.onnx"
 A fixed camera sees a moving person as a moving blob, which is what the looming
 cue needs. A camera on the robot sees everything move when the robot moves; if
 you mount it on the hexapod, expect the escape reflex to trigger on its own gait
-and either gate injection on `mode == IDLE` or switch to a detector that does
-not key off motion.
+and either gate injection on a standing mode or switch to a detector that does
+not key off motion. (The robot now walks while exploring, so "not moving" is no
+longer a mode it spends much time in.)

@@ -62,19 +62,38 @@ class Percept:
             "threat_right, loom, food, food_left, food_right"
         )
 
-    def smoothed(self, previous: Percept, alpha: float) -> Percept:
-        """Blend with the previous percept (alpha = weight of the old value)."""
-        if alpha <= 0.0:
+    def smoothed(self, previous: Percept, alpha: float, rise: float | None = None) -> Percept:
+        """Blend with the previous percept (alpha = weight of the old value).
+
+        ``rise`` is the weight used while a channel is going *up*. Making it
+        heavier than ``alpha`` means a stimulus has to last before the brain sees
+        it at full strength, while the signal still falls away promptly when the
+        scene goes quiet: the difference between a robot that twitches and one
+        that reacts.
+        """
+        up = alpha if rise is None else rise
+        if alpha <= 0.0 and up <= 0.0:
             return self
-        a = min(max(alpha, 0.0), 0.99)
+
+        def blend(old: float, new: float) -> float:
+            a = min(max(up if new > old else alpha, 0.0), 0.99)
+            return old * a + new * (1 - a)
+
         return replace(
             self,
-            threat=previous.threat * a + self.threat * (1 - a),
-            loom=previous.loom * a + self.loom * (1 - a),
-            threat_offset=previous.threat_offset * a + self.threat_offset * (1 - a),
-            food=previous.food * a + self.food * (1 - a),
-            food_offset=previous.food_offset * a + self.food_offset * (1 - a),
+            threat=blend(previous.threat, self.threat),
+            loom=blend(previous.loom, self.loom),
+            # Direction is not a level: it follows the detection at one speed.
+            threat_offset=blend_offset(previous.threat_offset, self.threat_offset, alpha),
+            food=blend(previous.food, self.food),
+            food_offset=blend_offset(previous.food_offset, self.food_offset, alpha),
         )
+
+
+def blend_offset(old: float, new: float, alpha: float) -> float:
+    """Smooth a left/right offset, which has no "up" or "down"."""
+    a = min(max(alpha, 0.0), 0.99)
+    return old * a + new * (1 - a)
 
 
 class PerceptSource:
@@ -392,9 +411,21 @@ class VisionWorker(PerceptSource):
 
             person_det, loom = person.detect(frame, now)
             food_det = food.detect(frame)
-            percept = _assemble(frame, person_det, food_det, loom, self._frames, now, self._fps)
-            self._publish(percept.smoothed(last, self.cfg.smoothing))
-            last = percept
+            percept = _assemble(
+                frame,
+                person_det,
+                food_det,
+                loom,
+                self._frames,
+                now,
+                self._fps,
+                self.cfg.person.presence_weight,
+            )
+            smooth = percept.smoothed(last, self.cfg.smoothing, self.cfg.rise_smoothing)
+            self._publish(smooth)
+            # Smoothing compounds on its own output, so the next frame blends
+            # against what was published, not against the raw detection.
+            last = smooth
 
 
 def _assemble(
@@ -405,13 +436,15 @@ def _assemble(
     frame_index: int,
     ts: float,
     fps: float,
+    presence_weight: float = 0.3,
 ) -> Percept:
     threat = 0.0
     threat_offset = 0.0
     person_box = None
     if person_det is not None:
         # Presence alone is a weak threat; a looming image is a strong one.
-        threat = float(np.clip(0.35 * person_det.score + 0.65 * loom, 0.0, 1.0))
+        w = float(np.clip(presence_weight, 0.0, 1.0))
+        threat = float(np.clip(w * person_det.score + (1.0 - w) * loom, 0.0, 1.0))
         threat_offset = person_det.offset
         person_box = (person_det.x, person_det.y, person_det.w, person_det.h)
 

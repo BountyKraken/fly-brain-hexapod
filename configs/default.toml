@@ -144,7 +144,23 @@ root_ids = [
 ]
 side = "right"
 driver = "food_right"
-max_rate_hz = 150.0
+# Twice the left side's rate because this list has half as many neurons (10 vs
+# 21): the published set is lopsided, and without this a green object on the
+# right of the camera barely reaches the brain. Same drive per side, not same
+# rate per neuron.
+max_rate_hz = 315.0
+
+# Ambient light -> photoreceptors. A fly's brain is not switched off between
+# stimuli: its eyes are open and the optic lobes are working. This tonic drive is
+# what the explore (blue) state is made of. It reaches the lamina and medulla and
+# stops there -- it drives no descending neuron, so it keeps the brain busy
+# without steering the robot. Set max_rate_hz = 0 for a brain that is silent
+# until something happens.
+[[injection.groups]]
+name = "ambient_light"
+cell_types = ["R1-6", "R7", "R8"]
+driver = "tonic"
+max_rate_hz = 18.0
 
 # ----------------------------------------------------------------------------
 # Motor readout: descending neuron populations -> behaviour.
@@ -175,6 +191,28 @@ full_rate_hz = 80.0
 name = "forward"
 cell_types = ["DNp09"]
 full_rate_hz = 50.0
+
+# Sugar on the proboscis does not reach DNp09 / DNa02 in the real connectome:
+# a fly that tastes sugar extends its proboscis, it does not walk. These are the
+# descending neurons the sugar GRNs do drive (measured on FlyWire 783; they are
+# silent for looming), read as "food, go to it" for a robot that has legs and no
+# proboscis. The synthetic brain wires DNge031 the same way. See docs/model.md.
+[[decoder.readouts]]
+name = "feed"
+cell_types = ["DNge031", "DNge059", "DNg103", "DNge023", "DNge042"]
+full_rate_hz = 60.0
+
+[[decoder.readouts]]
+name = "feed_left"
+cell_types = ["DNge031", "DNge059", "DNg103", "DNge023", "DNge042"]
+side = "left"
+full_rate_hz = 60.0
+
+[[decoder.readouts]]
+name = "feed_right"
+cell_types = ["DNge031", "DNge059", "DNg103", "DNge023", "DNge042"]
+side = "right"
+full_rate_hz = 60.0
 
 [[decoder.readouts]]
 name = "turn_left"

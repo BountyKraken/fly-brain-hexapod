@@ -27,7 +27,10 @@ __all__ = ["Behaviour", "MotorCommand", "MotorDecoder"]
 
 
 class Behaviour(str, Enum):
+    #: Standing still. Only used when ``decoder.explore`` is off.
     IDLE = "IDLE"
+    #: Nothing to run from or walk to: wander and look around.
+    EXPLORE = "EXPLORE"
     FORAGE = "FORAGE"
     ESCAPE = "ESCAPE"
 
@@ -63,15 +66,18 @@ class MotorDecoder:
     #: Readout names with a meaning the decoder understands. Anything else is
     #: still reported (useful on the HUD) but does not steer the body.
     ESCAPE_KEYS = ("escape",)
-    FORWARD_KEYS = ("forward", "walk")
-    TURN_LEFT_KEYS = ("turn_left", "steer_left")
-    TURN_RIGHT_KEYS = ("turn_right", "steer_right")
+    #: "feed" is the sugar-driven descending drive. In the real connectome sugar
+    #: on the proboscis does not reach the walking DNs at all (see docs/model.md),
+    #: so without it the robot would never forage on the real brain.
+    FORWARD_KEYS = ("forward", "walk", "feed")
+    TURN_LEFT_KEYS = ("turn_left", "steer_left", "feed_left")
+    TURN_RIGHT_KEYS = ("turn_right", "steer_right", "feed_right")
     #: Optional: a left/right split of the escape drive, used to pick which way
     #: to run. Without them the robot simply backs straight off.
     ESCAPE_LEFT_KEYS = ("escape_left",)
     ESCAPE_RIGHT_KEYS = ("escape_right",)
 
-    def __init__(self, cfg: Config | DecoderConfig, registry: Registry) -> None:
+    def __init__(self, cfg: Config | DecoderConfig, registry: Registry, seed: int = 0) -> None:
         self.cfg = cfg.decoder if isinstance(cfg, Config) else cfg
         self.registry = registry
         self.selections: dict[str, NeuronSelection] = {}
@@ -84,10 +90,19 @@ class MotorDecoder:
             self._full_rate[readout.name] = max(readout.full_rate_hz, 1e-6)
 
         self.smoothed: dict[str, float] = dict.fromkeys(self.selections, 0.0)
-        self.behaviour = Behaviour.IDLE
+        self.behaviour = self._resting
         self._since_switch = 0.0
         self._escape_timer = 0.0
-        self.command = MotorCommand()
+        #: Wander heading while exploring, -1..1, and its own seeded noise so a
+        #: run is repeatable.
+        self.wander = 0.0
+        self._rng = np.random.default_rng(seed)
+        self.command = MotorCommand(behaviour=self.behaviour)
+
+    @property
+    def _resting(self) -> Behaviour:
+        """What the body does when nothing calls for anything else."""
+        return Behaviour.EXPLORE if self.cfg.explore else Behaviour.IDLE
 
     # -- setup -------------------------------------------------------------------
 
@@ -115,10 +130,10 @@ class MotorDecoder:
             self.smoothed[name] = self.smoothed[name] * a + raw * (1 - a)
             levels[name] = float(np.clip(self.smoothed[name] / self._full_rate[name], 0.0, 1.0))
 
-        escape = self._first(levels, self.ESCAPE_KEYS)
-        forward = self._first(levels, self.FORWARD_KEYS)
-        left = self._first(levels, self.TURN_LEFT_KEYS)
-        right = self._first(levels, self.TURN_RIGHT_KEYS)
+        escape = self._best(levels, self.ESCAPE_KEYS)
+        forward = self._best(levels, self.FORWARD_KEYS)
+        left = self._best(levels, self.TURN_LEFT_KEYS)
+        right = self._best(levels, self.TURN_RIGHT_KEYS)
         forage = max(forward, left, right)
 
         self._since_switch += dt
@@ -132,8 +147,8 @@ class MotorDecoder:
         turn = float(np.clip((right - left) * self.cfg.turn_gain, -1.0, 1.0))
         if self.behaviour is Behaviour.ESCAPE:
             # Escape: back off at full speed, veering away from the loudest side.
-            esc_left = self._first(levels, self.ESCAPE_LEFT_KEYS)
-            esc_right = self._first(levels, self.ESCAPE_RIGHT_KEYS)
+            esc_left = self._best(levels, self.ESCAPE_LEFT_KEYS)
+            esc_right = self._best(levels, self.ESCAPE_RIGHT_KEYS)
             away = float(np.clip((esc_left - esc_right) * self.cfg.turn_gain, -1.0, 1.0))
             cmd = MotorCommand(
                 behaviour=Behaviour.ESCAPE,
@@ -148,6 +163,17 @@ class MotorDecoder:
                 turn=turn,
                 intensity=forage,
             )
+        elif self.behaviour is Behaviour.EXPLORE:
+            # Slow walk on a drifting heading. Whatever the steering neurons are
+            # saying is added on top, so the brain can still pull the walk.
+            wander = self._wander(dt) * self.cfg.explore_turn
+            speed = float(np.clip(self.cfg.explore_speed, 0.0, 1.0))
+            cmd = MotorCommand(
+                behaviour=Behaviour.EXPLORE,
+                forward=speed,
+                turn=float(np.clip(wander + turn, -1.0, 1.0)),
+                intensity=speed,
+            )
         else:
             cmd = MotorCommand(behaviour=Behaviour.IDLE, forward=0.0, turn=0.0, intensity=0.0)
 
@@ -156,6 +182,16 @@ class MotorDecoder:
         cmd.t = t
         self.command = cmd
         return cmd
+
+    def _wander(self, dt: float) -> float:
+        """Advance the wander heading: mean-reverting noise, kept within -1..1."""
+        tau = max(float(self.cfg.explore_turn_s), 1e-3)
+        dt = max(float(dt), 0.0)
+        # Stationary spread of about 0.5, so the heading spends most of its time
+        # in a gentle curve and now and then swings into a proper turn.
+        noise = self._rng.normal() * 0.5 * np.sqrt(2.0 * dt / tau)
+        self.wander = float(np.clip(self.wander * (1.0 - dt / tau) + noise, -1.0, 1.0))
+        return self.wander
 
     def _next_behaviour(self, escape: float, forage: float) -> Behaviour:
         current = self.behaviour
@@ -170,11 +206,14 @@ class MotorDecoder:
             return Behaviour.FORAGE
         if current is Behaviour.FORAGE and forage > self.cfg.forage_off:
             return Behaviour.FORAGE
-        return Behaviour.IDLE
+        return self._resting
 
     @staticmethod
-    def _first(levels: dict[str, float], keys: tuple[str, ...]) -> float:
-        for key in keys:
-            if key in levels:
-                return levels[key]
-        return 0.0
+    def _best(levels: dict[str, float], keys: tuple[str, ...]) -> float:
+        """The strongest of the readouts that exist for this channel.
+
+        Several populations can drive the same channel (walking DNs and the
+        feeding drive both mean "go to it"), and which one is wired up depends on
+        the connectome, so the loudest wins rather than the first named.
+        """
+        return max((levels[k] for k in keys if k in levels), default=0.0)

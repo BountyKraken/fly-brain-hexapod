@@ -72,7 +72,7 @@ class GaitEngine:
         cfg = self.cfg
         if cmd.behaviour is Behaviour.ESCAPE:
             base = cfg.escape_step_hz
-        elif cmd.behaviour is Behaviour.FORAGE:
+        elif cmd.behaviour in (Behaviour.FORAGE, Behaviour.EXPLORE):
             base = cfg.base_step_hz
         else:
             base = 0.0

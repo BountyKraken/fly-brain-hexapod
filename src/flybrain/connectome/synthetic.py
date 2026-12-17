@@ -47,6 +47,12 @@ SYNTHETIC_POPULATIONS: tuple[_Population, ...] = (
     _Population("DNp01", "descending", "descending", centre=(-35.0, 55.0, 30.0)),
     _Population("DNa02", "descending", "descending", centre=(-55.0, 70.0, 20.0)),
     _Population("DNp09", "descending", "descending", centre=(-20.0, 80.0, 25.0)),
+    # Sugar-driven descending neuron of the subesophageal zone: what the real
+    # connectome actually puts downstream of the sugar GRNs (docs/model.md).
+    _Population("DNge031", "descending", "descending", centre=(-30.0, 100.0, 10.0)),
+    # Photoreceptors: the tonic "the eyes are open" drive behind the explore state.
+    _Population("R1-6", "optic", "visual", centre=(-265.0, 0.0, 0.0)),
+    _Population("L1", "optic", "LA>ME", centre=(-235.0, 0.0, 0.0)),
     _Population(
         "IN_escape_gate", "central", "interneuron", inhibitory=True, centre=(-75.0, 15.0, 0.0)
     ),
@@ -77,6 +83,10 @@ SYNTHETIC_ARCS: tuple[tuple[str, str, float, str], ...] = (
     ("GRN_sugar", "IN_feeding", 4, "ipsi"),
     ("IN_feeding", "DNa02", 6, "ipsi"),
     ("IN_feeding", "DNp09", 6, "all"),
+    ("IN_feeding", "DNge031", 6, "ipsi"),
+    # Light -> lamina. Goes nowhere near the descending neurons, which is the
+    # point: the explore drive keeps the brain busy without steering the robot.
+    ("R1-6", "L1", 4, "ipsi"),
 )
 
 

@@ -23,8 +23,14 @@ def test_shipped_default_config_loads_and_matches_the_dataclasses():
     assert cfg.lif.v_threshold_mv == -45.0
     assert cfg.delay_steps == 18
     assert cfg.refractory_steps == 22
-    assert len(cfg.injection.groups) == 4
-    assert {r.name for r in cfg.decoder.readouts} >= {"escape", "forward", "turn_left"}
+    assert {g.name for g in cfg.injection.groups} == {
+        "looming_left",
+        "looming_right",
+        "sugar_left",
+        "sugar_right",
+        "ambient_light",
+    }
+    assert {r.name for r in cfg.decoder.readouts} >= {"escape", "forward", "turn_left", "feed"}
 
 
 def test_substeps_follow_the_brain_time_budget():
@@ -138,6 +144,77 @@ def test_anatomical_view_is_grey_at_rest_and_tints_by_pathway(small_brain, small
         assert patch[:, hot].mean() > patch[:, cold].mean() + 40
 
 
+def test_the_view_fills_a_resized_window(small_brain, small_config):
+    pytest.importorskip("cv2")
+    from flybrain.viz import BrainView
+
+    small_config.viz.show_camera = False
+    view = BrainView(small_brain, small_config.viz)
+    assert view.size == (small_config.viz.width, small_config.viz.height)
+    small = np.ptp(view.pixel_xy, axis=0)
+
+    assert view.resize(1920, 1080) is True
+    assert view.resize(1920, 1080) is False  # already that size
+    assert view.size == (1920, 1080)
+    frame = view.render(np.zeros(small_brain.n_neurons, dtype=np.float32))
+    assert frame.shape == (1080, 1920, 3)
+    # The brain grew with the window instead of sitting in a corner of it.
+    assert (np.ptp(view.pixel_xy, axis=0) > small * 1.4).all()
+    assert view.pixel_xy[:, 0].max() > 1920 * 0.75
+
+
+def test_render_size_caps_the_pixels_but_keeps_the_shape():
+    from flybrain.runtime.loop import render_size
+
+    assert render_size(1600, 900, 2_400_000) == (1600, 900)
+    w, h = render_size(3840, 2160, 2_400_000)
+    assert w * h <= 2_400_000
+    assert w / h == pytest.approx(3840 / 2160, rel=1e-2)
+
+
+def test_one_sided_tissue_is_not_drawn(small_config):
+    """FlyWire's left lamina bulges out where the right one lies flat; the view
+    draws only what both halves have, so one side does not bleed dots."""
+    from flybrain.viz.brain_view import mirror_mask
+
+    rng = np.random.default_rng(0)
+    body = rng.uniform([-1.0, -1.0], [1.0, 1.0], size=(40000, 2))
+    bulge = rng.uniform([-1.6, -0.3], [-1.1, 0.3], size=(2000, 2))
+    pts = np.concatenate([body, bulge]).astype(np.float32)
+    keep = mirror_mask(pts)
+    assert keep[: body.shape[0]].mean() > 0.95  # the symmetric body stays
+    # Nearly all of the one-sided bulge goes; its innermost edge mirrors onto
+    # the body, which is the point of the one-cell margin.
+    assert keep[body.shape[0] :].mean() < 0.15
+
+
+def test_colour_follows_what_is_driving_the_brain(small_brain, small_config):
+    """A neuron on the threat pathway is red while looming is on the camera and
+    blue when it fires with nothing in view: the colour is the live state, not a
+    fixed label."""
+    pytest.importorskip("cv2")
+    from flybrain.viz import BrainView
+    from flybrain.viz.brain_view import EXPLORE, THREAT
+
+    small_config.viz.show_camera = False
+    threat = np.flatnonzero(small_brain.cell_type.match(["LC4", "LPLC2"]))
+    view = BrainView(small_brain, small_config.viz, threat_indices=threat)
+    rows = np.searchsorted(view.visible, threat)
+    rates = np.zeros(small_brain.n_neurons, dtype=np.float32)
+    rates[threat] = 90.0
+
+    hot = view.render(rates, drive={"threat": 1.0, "food": 0.0}).astype(np.int32)
+    assert (view.live_labels[rows] == THREAT).all()
+    patch = hot[view.pixel_xy[rows, 1], view.pixel_xy[rows, 0]]
+    assert patch[:, 2].mean() > patch[:, 0].mean() + 40  # red, not blue
+
+    view._previous[:] = 0
+    cold = view.render(rates, drive={"threat": 0.0, "food": 0.0}).astype(np.int32)
+    assert (view.live_labels[rows] == EXPLORE).all()
+    patch = cold[view.pixel_xy[rows, 1], view.pixel_xy[rows, 0]]
+    assert patch[:, 0].mean() > patch[:, 2].mean() + 40  # blue, not red
+
+
 def test_pathway_labels_do_not_cross_inhibitory_synapses(small_brain):
     from flybrain.viz.brain_view import FOOD, NONE, THREAT, pathway_labels
 
@@ -201,7 +278,7 @@ def test_threat_produces_escape_and_food_produces_foraging(small_config):
 
     with _runtime(small_config, Percept()) as rt:
         behaviours = [rt.step(dt=1 / 30).behaviour for _ in range(20)]
-    assert set(behaviours) == {Behaviour.IDLE.value}
+    assert set(behaviours) == {Behaviour.EXPLORE.value}
 
 
 @pytest.mark.slow
@@ -233,6 +310,27 @@ def test_idle_reset_returns_a_self_firing_brain_to_rest(small_config):
         assert float(rt.net.v.max()) == pytest.approx(small_config.lif.v_rest_mv)
         assert rt.net.brain_time_ms == pytest.approx(15.0)  # the clock survives the reset
         assert not rt.step(dt=1 / 30).brain_reset  # at rest now: nothing to reset
+
+
+def test_a_tonic_drive_does_not_disable_the_runaway_reset(small_config):
+    """Ambient light drives the brain all the time, so "nothing is driving it"
+    has to ignore tonic groups, and "still firing" has to be measured against the
+    rate that drive produces by itself."""
+    from flybrain.config import InjectionGroup
+
+    small_config.runtime.idle_reset_ms = 10.0
+    small_config.injection.groups.append(
+        InjectionGroup(name="ambient", cell_types=["R1-6"], driver="tonic", max_rate_hz=120.0)
+    )
+    with _runtime(small_config, Percept()) as rt:
+        for _ in range(12):
+            report = rt.step(dt=1 / 30)
+        assert report.spikes > 0  # the tonic drive is working
+        assert rt.resets == 0  # ...and is not mistaken for a runaway
+        assert rt._quiet_rate_hz > 0
+        _self_sustaining(rt)
+        assert rt.step(dt=1 / 30).brain_reset
+        assert rt.resets == 1
 
 
 def test_idle_reset_leaves_a_driven_brain_alone(small_config):

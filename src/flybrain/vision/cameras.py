@@ -127,8 +127,10 @@ _MFSTARTUP_LITE = 0x1
 
 
 def _method(obj: ctypes.c_void_p, slot: int, restype, *argtypes):
+    # ctypes.WINFUNCTYPE / ctypes.windll only exist on Windows, and everything in
+    # this block only runs there; mypy checking on Linux cannot see that.
     vtable = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-    proto = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)
+    proto = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)  # type: ignore[attr-defined]
     return proto(vtable[slot])
 
 
@@ -146,14 +148,14 @@ def _string(activate: ctypes.c_void_p, key: _GUID) -> str:
     if get(activate, ctypes.byref(key), ctypes.byref(out), ctypes.byref(length)) != 0:
         return ""
     text = out.value or ""
-    ctypes.windll.ole32.CoTaskMemFree(out)
+    ctypes.windll.ole32.CoTaskMemFree(out)  # type: ignore[attr-defined]
     return text
 
 
 def _media_foundation_cameras() -> list[CameraInfo]:  # pragma: no cover - Windows only
-    ole32 = ctypes.windll.ole32
-    mfplat = ctypes.windll.mfplat
-    mf = ctypes.windll.mf
+    ole32 = ctypes.windll.ole32  # type: ignore[attr-defined]
+    mfplat = ctypes.windll.mfplat  # type: ignore[attr-defined]
+    mf = ctypes.windll.mf  # type: ignore[attr-defined]
 
     initialised = ole32.CoInitializeEx(None, 0x2) in (0, 1)  # S_OK, S_FALSE; MTA busy is fine
     if mfplat.MFStartup(_MF_VERSION, _MFSTARTUP_LITE) != 0:
