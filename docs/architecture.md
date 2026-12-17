@@ -27,8 +27,9 @@
                                         ▼
                         ┌──────────────────────────────────────────┐
                         │ motor decoder                            │
-                        │   smoothed DN rates ──▶ IDLE / FORAGE /  │
-                        │   ESCAPE + forward, turn (hysteresis)    │
+                        │   smoothed DN rates ──▶ EXPLORE /        │
+                        │   FORAGE / ESCAPE + forward, turn        │
+                        │   (hysteresis, wander when nothing calls)│
                         └───────────────┬──────────────────────────┘
                                         │ MotorCommand
                         ┌───────────────┴───────────────┐
@@ -36,7 +37,8 @@
             ┌───────────────────────┐      ┌──────────────────────────┐
             │ gait engine           │      │ visualiser               │
             │   tripod phase ──▶ 18 │      │   fixed camera, 1 px     │
-            │   joint angles        │      │   dots, grey/red/green   │
+            │   joint angles        │      │   dots, grey at rest,    │
+            │                       │      │   red/green/blue live    │
             └───────────┬───────────┘      └──────────────────────────┘
                         ▼
             ┌───────────────────────┐

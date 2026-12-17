@@ -128,8 +128,9 @@ static bool readJoints(const char *body, float *out) {
 
 static void stepGait(float dt) {
   const bool escaping = strcmp(cmd.mode, "ESCAPE") == 0;
-  const bool foraging = strcmp(cmd.mode, "FORAGE") == 0;
-  float base = escaping ? ESCAPE_STEP_HZ : (foraging ? BASE_STEP_HZ : 0.0f);
+  // EXPLORE walks like FORAGE; the host sends a slower fwd and a drifting turn.
+  const bool walking = strcmp(cmd.mode, "FORAGE") == 0 || strcmp(cmd.mode, "EXPLORE") == 0;
+  float base = escaping ? ESCAPE_STEP_HZ : (walking ? BASE_STEP_HZ : 0.0f);
   const float speed = max(fabsf(cmd.fwd), fabsf(cmd.turn));
   const float stepHz = base * (base == 0.0f ? 0.0f : max(speed, 0.25f));
 

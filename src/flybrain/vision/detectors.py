@@ -83,8 +83,12 @@ class PersonDetector:
         self._subtractor = None
         self._hog = None
         self._yunet = None
-        self._last_area = 0.0
         self._last_ts = 0.0
+        #: The blob being tracked: its smoothed area, where it was, and how many
+        #: frames in a row it has been seen.
+        self._area = 0.0
+        self._centre: tuple[float, float] | None = None
+        self._streak = 0
         self._kernel: np.ndarray | None = None
         self._init_backend()
 
@@ -120,14 +124,19 @@ class PersonDetector:
     # -- detection ------------------------------------------------------------------
 
     def detect(self, frame: np.ndarray, ts: float) -> tuple[Detection | None, float]:
-        """Return the best detection and a looming score in 0..1."""
+        """Return the best detection and a looming score in 0..1.
+
+        A blob has to be seen ``min_frames`` times in a row before it is
+        reported at all, and the looming score is only non-zero while the same
+        blob is being followed, so a flicker of background noise is not a threat.
+        """
         if self.backend == "hog":
             det = self._detect_hog(frame)
         elif self.backend == "yunet":
             det = self._detect_yunet(frame)
         else:
             det = self._detect_motion(frame)
-        loom = self._loom(det, ts)
+        det, loom = self._track(det, ts)
         return det, loom
 
     def _detect_motion(self, frame: np.ndarray) -> Detection | None:
@@ -184,17 +193,46 @@ class PersonDetector:
             label="face",
         )
 
-    def _loom(self, det: Detection | None, ts: float) -> float:
-        """Fractional growth rate of the bounding box, normalised to 0..1."""
-        area = det.area if det is not None else 0.0
-        dt = max(ts - self._last_ts, 1e-3) if self._last_ts else 0.0
-        loom = 0.0
-        if dt and self._last_area > 1e-4 and area > 1e-4:
-            growth = (area - self._last_area) / (self._last_area * dt)
-            loom = float(np.clip(growth / max(self.cfg.loom_rate_full, 1e-3), 0.0, 1.0))
-        self._last_area = area
+    def _track(self, det: Detection | None, ts: float) -> tuple[Detection | None, float]:
+        """Follow one blob across frames and score how fast it is approaching.
+
+        The area is smoothed over ``area_tau_s`` before its growth rate is taken:
+        a raw bounding box jitters by tens of percent a frame, which reads as a
+        violent loom and is why a still scene used to sit on red.
+        """
+        cfg = self.cfg
+        dt = max(ts - self._last_ts, 0.0) if self._last_ts else 0.0
         self._last_ts = ts
-        return loom
+        if det is None:
+            self._streak = 0
+            self._centre = None
+            self._area = 0.0
+            return None, 0.0
+
+        centre = (det.centre_x, det.y + det.h / 2.0)
+        same = self._centre is not None and (
+            abs(centre[0] - self._centre[0]) <= cfg.track_radius
+            and abs(centre[1] - self._centre[1]) <= cfg.track_radius
+        )
+        self._centre = centre
+        if not same:
+            # A different object (or the first sighting): start again, and do not
+            # read the change in size as approach.
+            self._streak = 1
+            self._area = det.area
+            return (det if cfg.min_frames <= 1 else None), 0.0
+
+        self._streak += 1
+        previous = self._area
+        a = float(np.exp(-dt / cfg.area_tau_s)) if dt > 0 and cfg.area_tau_s > 0 else 0.0
+        self._area = previous * a + det.area * (1.0 - a)
+        loom = 0.0
+        if dt > 0 and previous > 1e-4 and self._area > 1e-4:
+            growth = (self._area - previous) / (previous * dt)
+            loom = float(np.clip(growth / max(cfg.loom_rate_full, 1e-3), 0.0, 1.0))
+        if self._streak < max(1, cfg.min_frames):
+            return None, 0.0
+        return det, loom
 
 
 class FoodDetector:

@@ -32,7 +32,21 @@ from ..robot.link import RobotLink, make_link
 from ..vision.pipeline import Percept, PerceptSource, ScriptedVision, VisionWorker
 from ..viz.brain_view import BrainView
 
-__all__ = ["BrainRuntime", "FrameReport"]
+__all__ = ["BrainRuntime", "FrameReport", "render_size"]
+
+
+def render_size(width: int, height: int, max_pixels: int) -> tuple[int, int]:
+    """Size to render a ``width`` x ``height`` window at.
+
+    The window's own size, unless that is more than ``max_pixels`` (a 4K
+    screen): then the same shape, scaled down, and the window stretches it the
+    rest of the way. Same aspect either way, so nothing is distorted.
+    """
+    width, height = max(int(width), 1), max(int(height), 1)
+    if max_pixels > 0 and width * height > max_pixels:
+        k = (max_pixels / (width * height)) ** 0.5
+        return max(1, int(width * k)), max(1, int(height * k))
+    return width, height
 
 
 @dataclass
@@ -77,7 +91,7 @@ class BrainRuntime:
         self.net = LIFNetwork(self.connectome, cfg.lif, device=self.device, seed=cfg.runtime.seed)
         self.injection = InjectionMap(cfg, self.registry)
         self.injection.attach(self.net)
-        self.decoder = MotorDecoder(cfg, self.registry)
+        self.decoder = MotorDecoder(cfg, self.registry, seed=cfg.runtime.seed)
         self.decoder.to_device(self.device)
         self.gait = GaitEngine(cfg.robot)
         self.link = link if link is not None else make_link(cfg.robot)
@@ -103,6 +117,11 @@ class BrainRuntime:
         #: resets have fired (see RuntimeConfig.idle_reset_ms).
         self._undriven_ms = 0.0
         self.resets = 0
+        #: Whole-brain rate with nothing but the tonic drive on: the floor the
+        #: runaway check is measured against. Tracked rather than configured
+        #: because it depends on the connectome and on the tonic rate.
+        self._quiet_rate_hz = 0.0
+        self._quiet_seen = False
 
     # -- wiring helpers ------------------------------------------------------------
 
@@ -124,6 +143,27 @@ class BrainRuntime:
             if any(b.group.driver.startswith(d) for d in drivers) and b.selection.size
         ]
         return np.concatenate(parts) if parts else np.zeros(0, dtype=np.int64)
+
+    def drive_levels(self) -> dict[str, float]:
+        """How hard the threat and the food inputs are driven this frame, 0..1.
+
+        The visualiser colours a firing neuron red or green only while the input
+        it is downstream of is actually on.
+        """
+        levels = {"threat": 0.0, "food": 0.0}
+        for b in self.injection.bindings:
+            if not b.selection.size:
+                continue
+            driver = b.group.driver
+            if driver.startswith(("threat", "loom")):
+                key = "threat"
+            elif driver.startswith("food"):
+                key = "food"
+            else:
+                continue
+            level = b.last_rate_hz / max(b.group.max_rate_hz, 1e-6)
+            levels[key] = max(levels[key], float(level))
+        return levels
 
     def _readout_indices(self) -> np.ndarray:
         parts = [s.indices for s in self.decoder.selections.values() if s.size]
@@ -204,6 +244,7 @@ class BrainRuntime:
                 percept=percept,
                 command=command,
                 hud=self._hud(stats, sim_ms),
+                drive=self.drive_levels(),
             )
             draw_ms = (time.perf_counter() - t_draw) * 1000.0
 
@@ -236,14 +277,32 @@ class BrainRuntime:
         what gets shown; the next frame starts from rest.
         """
         rt = self.cfg.runtime
-        if any(b.last_rate_hz > 0.0 and b.selection.size for b in self.injection.bindings):
+        # A tonic group (ambient light) is on all the time and is not a stimulus:
+        # the brain counts as undriven while only those are running.
+        if any(
+            b.last_rate_hz > 0.0 and b.selection.size and b.group.driver != "tonic"
+            for b in self.injection.bindings
+        ):
             self._undriven_ms = 0.0
             return False
         self._undriven_ms += stats.brain_ms
+        mean_hz = (
+            stats.spikes / max(self.net.n, 1) / (stats.brain_ms / 1000.0)
+            if stats.brain_ms > 0
+            else 0.0
+        )
+        # The quiet level: what the brain does with nothing but the tonic drive.
+        # It follows the rate down quickly and up slowly, so a runaway cannot
+        # drag it up with it, and the first undriven frame seeds it.
+        if not self._quiet_seen:
+            self._quiet_rate_hz = mean_hz
+            self._quiet_seen = True
+        else:
+            a = 0.2 if mean_hz < self._quiet_rate_hz else 0.05
+            self._quiet_rate_hz += (mean_hz - self._quiet_rate_hz) * a
         if rt.idle_reset_ms <= 0 or self._undriven_ms < rt.idle_reset_ms or stats.brain_ms <= 0:
             return False
-        mean_hz = stats.spikes / max(self.net.n, 1) / (stats.brain_ms / 1000.0)
-        if mean_hz <= rt.idle_reset_hz:
+        if mean_hz <= max(rt.idle_reset_hz, self._quiet_rate_hz * rt.idle_reset_ratio):
             return False
         clock = self.net.brain_time_ms
         self.net.reset_state()
@@ -251,9 +310,11 @@ class BrainRuntime:
         self.resets += 1
         self.log(
             f"frame {self.frame}: brain still firing at {mean_hz:.2f} Hz/neuron "
-            f"{self._undriven_ms:.0f} ms after the last input; reset to rest "
-            f"(reset #{self.resets})"
+            f"(quiet level {self._quiet_rate_hz:.2f}) {self._undriven_ms:.0f} ms after the "
+            f"last input; reset to rest (reset #{self.resets})"
         )
+        self._quiet_rate_hz = 0.0
+        self._quiet_seen = False
         return True
 
     def _hud(self, stats, sim_ms: float) -> dict[str, str]:
@@ -275,13 +336,13 @@ class BrainRuntime:
         cfg = self.cfg
         limit = max_frames if max_frames is not None else cfg.runtime.max_frames
         target_dt = 1.0 / max(cfg.runtime.target_fps, 1e-3)
-        window = "flybrain" if show else None
+        window = "flybrain"
         cv2 = None
         if show:
             from ..vision.detectors import require_cv2
 
             cv2 = require_cv2()
-            cv2.namedWindow(window, cv2.WINDOW_AUTOSIZE)
+            self._open_window(cv2, window)
 
         reports: list[FrameReport] = []
         last = time.perf_counter()
@@ -309,8 +370,12 @@ class BrainRuntime:
                     if key == ord("b") and self.view is not None:
                         vivid = self.view.toggle_vivid()
                         self.log("colours: " + ("bright (outdoor)" if vivid else "indoor"))
+                    if key == ord("f") and cfg.viz.resizable:
+                        self._toggle_fullscreen(cv2, window)
                     if cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                         break
+                    if cfg.viz.resizable:
+                        self._follow_window(cv2, window)
                 if isinstance(self.vision, ScriptedVision) and self.vision.finished:
                     break
                 if limit and self.frame >= limit:
@@ -326,6 +391,54 @@ class BrainRuntime:
                 cv2.destroyAllWindows()
         self.history = reports
         return reports
+
+    # -- window ----------------------------------------------------------------------------------
+
+    def _open_window(self, cv2, window: str) -> None:
+        """A resizable window the view fills, or the old fixed one."""
+        viz = self.cfg.viz
+        self._pending_size: tuple[int, int] | None = None
+        if not viz.resizable:
+            cv2.namedWindow(window, cv2.WINDOW_AUTOSIZE)
+            return
+        # WINDOW_NORMAL lets the user resize and maximise; the view then renders
+        # at the window's own size (see _follow_window), so nothing is stretched
+        # and there are no black bars.
+        cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(window, viz.width, viz.height)
+        self._fullscreen = False
+        if viz.fullscreen:
+            self._toggle_fullscreen(cv2, window)
+
+    def _toggle_fullscreen(self, cv2, window: str) -> None:
+        self._fullscreen = not getattr(self, "_fullscreen", False)
+        mode = cv2.WINDOW_FULLSCREEN if self._fullscreen else cv2.WINDOW_NORMAL
+        cv2.setWindowProperty(window, cv2.WND_PROP_FULLSCREEN, mode)
+        self.log("fullscreen " + ("on (press f again to leave)" if self._fullscreen else "off"))
+
+    def _follow_window(self, cv2, window: str) -> None:
+        """Re-lay the view out when the window's drawing area changes size.
+
+        A new size is taken once it has been seen on two frames running, so a
+        window being dragged is not re-laid out on every intermediate size.
+        """
+        if self.view is None:
+            return
+        try:
+            _, _, width, height = cv2.getWindowImageRect(window)
+        except cv2.error:  # pragma: no cover - backend without the call
+            return
+        if width <= 0 or height <= 0:
+            return
+        target = render_size(width, height, self.cfg.viz.max_render_pixels)
+        if target == self.view.size:
+            self._pending_size = None
+            return
+        if self._pending_size != target:
+            self._pending_size = target
+            return
+        self.view.resize(*target)
+        self._pending_size = None
 
     # -- summary -------------------------------------------------------------------------------
 

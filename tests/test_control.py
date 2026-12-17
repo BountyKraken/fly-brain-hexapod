@@ -128,11 +128,39 @@ def _settle(dec: MotorDecoder, rates: dict, frames: int = 20, dt: float = 1 / 30
     return cmd
 
 
-def test_idle_when_nothing_fires(small_brain):
+def test_explores_when_nothing_fires(small_brain):
     dec = _decoder(small_brain)
+    quiet = {"escape": 0.0, "forward": 0.0, "turn_left": 0.0, "turn_right": 0.0}
+    cmd = _settle(dec, quiet)
+    assert cmd.behaviour is Behaviour.EXPLORE
+    assert cmd.forward == pytest.approx(dec.cfg.explore_speed)
+    # The heading wanders: it does not sit still, and it stays within its limit.
+    turns = [dec.update(quiet, 1 / 30).turn for _ in range(300)]
+    assert np.ptp(turns) > 0.1
+    assert max(abs(t) for t in turns) <= dec.cfg.explore_turn + 1e-9
+
+
+def test_wander_is_repeatable_for_a_seed(small_brain):
+    quiet = {"escape": 0.0}
+    a, b = _decoder(small_brain), _decoder(small_brain)
+    assert [a.update(quiet, 0.05).turn for _ in range(50)] == [
+        b.update(quiet, 0.05).turn for _ in range(50)
+    ]
+
+
+def test_idle_when_exploring_is_off(small_brain):
+    dec = _decoder(small_brain, explore=False)
     cmd = _settle(dec, {"escape": 0.0, "forward": 0.0, "turn_left": 0.0, "turn_right": 0.0})
     assert cmd.behaviour is Behaviour.IDLE
     assert cmd.forward == 0.0 and cmd.turn == 0.0
+
+
+def test_steering_neurons_pull_the_wander(small_brain):
+    dec = _decoder(small_brain, explore_turn=0.0)
+    # Below the forage threshold, but the left steering neuron is ticking over.
+    cmd = _settle(dec, {"forward": 0.0, "turn_left": 5.0, "turn_right": 0.0})
+    assert cmd.behaviour is Behaviour.EXPLORE
+    assert cmd.turn < 0
 
 
 def test_escape_overrides_foraging(small_brain):
@@ -151,7 +179,7 @@ def test_escape_holds_after_the_threat_ends(small_brain):
     assert dec.behaviour is Behaviour.ESCAPE
     # ...and released afterwards.
     _settle(dec, {"escape": 0.0}, frames=20, dt=0.05)
-    assert dec.behaviour is Behaviour.IDLE
+    assert dec.behaviour is Behaviour.EXPLORE
 
 
 def test_forage_turns_toward_the_louder_side(small_brain):
@@ -171,13 +199,13 @@ def test_hysteresis_keeps_a_behaviour_through_a_dip(small_brain):
     _settle(dec, {"forward": 20.0}, frames=3)
     assert dec.behaviour is Behaviour.FORAGE
     _settle(dec, {"forward": 1.0}, frames=3)
-    assert dec.behaviour is Behaviour.IDLE
+    assert dec.behaviour is Behaviour.EXPLORE
 
 
 def test_minimum_dwell_time_blocks_instant_switching(small_brain):
     dec = _decoder(small_brain, min_dwell_s=1.0)
     dec.update({"forward": 50.0}, dt=0.01)
-    assert dec.behaviour is Behaviour.IDLE  # dwell not yet elapsed
+    assert dec.behaviour is Behaviour.EXPLORE  # dwell not yet elapsed
     for _ in range(200):
         dec.update({"forward": 50.0}, dt=0.01)
     assert dec.behaviour is Behaviour.FORAGE
@@ -198,6 +226,14 @@ def test_idle_legs_do_not_move():
     gait = GaitEngine(RobotConfig())
     angles = gait.step(MotorCommand(behaviour=Behaviour.IDLE), dt=0.1)
     assert angles.flat() == [0.0] * 18
+
+
+def test_exploring_legs_walk_slowly():
+    gait = GaitEngine(RobotConfig())
+    gait.step(MotorCommand(behaviour=Behaviour.EXPLORE, forward=0.35, intensity=0.35), dt=0.1)
+    explore_hz = gait.step_hz
+    gait.step(MotorCommand(behaviour=Behaviour.FORAGE, forward=1.0, intensity=1.0), dt=0.1)
+    assert 0.0 < explore_hz < gait.step_hz
 
 
 def test_tripod_groups_are_in_antiphase():

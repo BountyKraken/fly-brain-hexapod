@@ -63,8 +63,12 @@ the synthetic brain is wired with hundreds of synapses, not dozens.
 * **No learning.** Weights are synapse counts. Nothing plastic.
 * **No neuromodulation, no hunger, no internal state** beyond membrane voltage
   and conductance.
-* **No background activity.** With no sensory drive the network is completely
-  silent, because nothing injects noise. A real brain is never silent.
+* **No background activity of its own.** With no drive at all the network is
+  completely silent, because nothing injects noise. A real brain is never
+  silent, which is why the default config keeps a tonic drive on the
+  photoreceptors (`ambient_light`): the eyes are open, so the optic lobes work.
+  That is a stand-in for ambient light, not spontaneous activity — set
+  `max_rate_hz = 0` for a brain that is silent until something happens.
 * **No ventral nerve cord.** The fly's legs are run by the VNC, which is not in
   this connectome at all. Descending-neuron rates are decoded into a gait by
   fifty lines of Python, which is a stand-in, not a model of the VNC.
@@ -83,16 +87,63 @@ literature on these circuits:
 |---|---|---|
 | Looming person | LC4, LPLC2 | Lobula columnar neurons tuned to angular velocity and expansion; they drive the giant fibre (von Reyn et al. 2017; Ache et al. 2019; Klapoetke et al. 2017) |
 | Green object | Sugar GRNs | Stand-in for a sugar source: the fly has no colour-driven foraging pathway of this kind |
+| Ambient light (always on) | R1-6, R7, R8 | The photoreceptors. A fixed low rate, standing in for "it is not dark": it reaches the lamina and medulla and no descending neuron, so it keeps the brain working without steering the robot. This is what the EXPLORE state is made of |
+
+The sugar GRN drive is deliberately stronger on the right (315 Hz against
+150 Hz): the published set has 21 neurons on the left and 10 on the right, so
+equal rates would mean half the drive from the right of the camera. Equal drive
+per side, not equal rate per neuron.
 
 | Readout | Decoded as | Why |
 |---|---|---|
 | DNp01 (giant fibre) | ESCAPE | The escape command neuron; a single spike triggers takeoff (Card & Dickinson 2008; von Reyn et al. 2014) |
 | DNp09 | forward walking | Drives forward walking and freezing-to-walking transitions (Bidaye et al. 2020) |
 | DNa02 | turning | Steering, with a left/right asymmetry (Rayshubskiy et al. 2020) |
+| DNge031, DNge059, DNg103, DNge023, DNge042 | FORAGE ("food, go to it") | The descending neurons the sugar GRNs actually drive in this connectome |
+
+**Why there is a feeding readout at all.** DNp09 and DNa02 do not respond to
+sugar in the real brain, and that is not a bug in the model: a fly that tastes
+sugar on its proboscis extends its proboscis, it does not walk. Measured on
+FlyWire 783 with the shipped config, a saturated sugar input leaves DNp09 and
+DNa02 at 0 Hz while the five descending neurons above run at 20–60 Hz and stay
+at 0 Hz for looming. A robot has legs and no proboscis, so their drive is read
+as "food, go to it", and the left/right split steers. Before this, FORAGE was
+reachable on the synthetic brain (whose reflex arcs wire sugar straight to the
+walking DNs) and effectively unreachable on the real one.
+
+The EXPLORE state is not a readout: it is what the decoder does when no readout
+is calling for anything. The robot walks slowly on a heading that drifts at
+random (`decoder.explore_*`), nudged by whatever the steering neurons are
+saying, instead of standing still. A fly between stimuli walks around.
 
 The "green object means food" link is the most artificial part of the whole
 pipeline and is there because a webcam can find green blobs reliably on a CPU
 while the brain is eating the GPU.
+
+## What the picture shows, and what it does not
+
+* Every dot is a real neuron of the loaded connectome, drawn at the position
+  that neuron has in the dataset. Nothing is laid out for looks.
+* A dot lights up only when that neuron spiked in the simulation during the last
+  frame, and its brightness is its firing rate. Nothing is animated.
+* The **colour** is worked out per frame from what is driving the brain at that
+  moment and the wiring: red if the neuron fired while the looming input was on
+  *and* it sits within `viz.pathway_hops` excitatory synapses of that input,
+  green for the same with sugar, blue for every other neuron that fired. The
+  pathway distances are a property of the connectome, computed once at startup;
+  which colour wins is live.
+* So: the shapes, the positions, the timing and which neurons fire are the
+  simulation. The colour is a label for *why* a neuron is firing, the glow under
+  an active region, the trail and the faint silhouette are styling, and with
+  `viz.max_points` set the view draws a fixed random subset of the brain (plus
+  every wired population) rather than all 139,248 neurons.
+* `viz.symmetric` (on by default) hides the neurons that have no mirror partner
+  on the other side. In FlyWire 783 the left lamina hangs below and outside the
+  left optic lobe while the right lamina lies flat against its own — the same
+  cell types, about the same counts, a different shape in the volume — and that
+  asymmetry reads as the left side of the brain bleeding dots. Those neurons are
+  still simulated; they are just not drawn. Set it to `false` to see the dataset
+  as it is.
 
 ## References
 

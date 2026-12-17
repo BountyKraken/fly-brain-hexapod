@@ -150,7 +150,13 @@ mysteriously never moves.
 **Motor decoding.** Descending-neuron populations are smoothed into rates and run
 through a small state machine with separate on/off thresholds, a minimum dwell
 time and a post-escape hold. Without hysteresis the rates cross any single
-threshold several times a second and the robot just vibrates.
+threshold several times a second and the robot just vibrates. With nothing to
+run from and nothing to walk to, the robot does not stop: it **explores**,
+walking slowly on a heading that drifts at random and is nudged by the steering
+neurons. The camera side has its own hysteresis — a blob has to hold still
+enough to be followed for a few frames before it counts, and the threat channel
+rises slowly and falls quickly — so a flicker of movement no longer reads as a
+predator.
 
 **Legs.** A tripod gait with differential stride: a turn lengthens the stride on
 the outside legs and shortens or reverses it on the inside, which spins the body
@@ -160,13 +166,20 @@ neutral, sent as JSON over UDP (see [docs/hardware.md](docs/hardware.md)).
 **The view.** A fixed frontal projection of the real neuron positions (optic
 lobes either side, central brain in the middle) — the camera never rotates, on
 purpose — with one pixel per neuron, three for the wired populations. Every
-neuron is grey at rest. When it fires it lights up red if it is on the threat
-pathway (within `viz.pathway_hops` excitatory synapses of the looming inputs),
-green if it is on the food pathway, and a glow turns the active region itself
-red or green. The colours are pushed to full strength so they read on a laptop
+neuron is grey at rest, and lights up only when it actually spikes. The colour
+says why it is firing, worked out live: **red** while the looming input is on
+and the neuron is downstream of it, **green** for the sugar input, **blue** for
+a neuron firing for any other reason — the brain's own business while it
+explores. The colours are pushed to full strength so they read on a laptop
 outdoors (`viz.active_gain`, `viz.glow`, `viz.glow_sensitivity`); press `b` in
-the brain window for the softer indoor look. `viz.style = "classic"` brings
-back the old fixed-colour view.
+the brain window for the softer indoor look. Resize the window and the view
+re-lays itself out to fill it; `f` toggles fullscreen. `viz.style = "classic"`
+brings back the old fixed-colour view.
+
+What is real and what is styling is spelled out in
+[docs/model.md](docs/model.md#what-the-picture-shows-and-what-it-does-not) —
+short version: positions, spikes and timing are the simulation, the colour is a
+label for why, and the glow, trail and silhouette are decoration.
 
 | idle | food | threat |
 | --- | --- | --- |
@@ -230,8 +243,9 @@ Stated plainly, because this is the kind of project that invites overclaiming:
 
 * **It is not a fly.** It is a wiring diagram with a point-neuron model on top,
   driven by a webcam. No learning, no neuromodulation, no internal state beyond
-  membrane voltage and conductance, no background activity — from rest, with no
-  sensory input the network is completely silent, which no real brain is.
+  membrane voltage and conductance, and no spontaneous activity of its own: what
+  keeps the brain busy between stimuli is a tonic drive on the photoreceptors
+  ("the eyes are open"), not the network coming alive by itself.
 * **The full brain can lock itself on.** After a run of food and threat input
   the FlyWire network can fall into self-sustaining firing (Kenyon cells and
   antennal lobe local neurons, about 4 Hz across the whole brain) that silences
@@ -239,9 +253,12 @@ Stated plainly, because this is the kind of project that invites overclaiming:
   nothing has been driven for 300 ms of brain time and it is still firing;
   escape works again straight after. It does not catch the state while a
   threat stays in view the whole time.
-* **Food barely reaches the walking neurons.** On the real connectome the sugar
-  GRNs drive feeding motor neurons, as in Shiu et al., but DNp09 and DNa02 only
-  get a few Hz, so FORAGE triggers rarely. Threat → DNp01 → ESCAPE is strong.
+* **Food does not reach the walking neurons at all**, and that is the biology: a
+  fly that tastes sugar extends its proboscis, it does not walk. Sugar leaves
+  DNp09 and DNa02 at 0 Hz, so FORAGE is decoded from the descending neurons the
+  sugar GRNs do drive (DNge031, DNge059, DNg103, DNge023, DNge042 — silent for
+  looming). Reading "extend the proboscis" as "walk to it" is a robot
+  translation, not a fly fact. [docs/model.md](docs/model.md#behavioural-mapping)
 * **The legs are not modelled.** A fly's legs are run by the ventral nerve cord,
   which is not in this connectome. Descending rates are turned into a tripod gait
   by about fifty lines of Python.
@@ -256,6 +273,11 @@ Stated plainly, because this is the kind of project that invites overclaiming:
   in [docs/model.md](docs/model.md) rather than quietly presented as published.
 * **Not real time on the full connectome** on a 6 GB laptop GPU. The benchmark
   says what it does manage.
+* **The two halves of the FlyWire brain are not drawn the same shape.** The left
+  lamina hangs below and outside the left optic lobe where the right one lies
+  flat against its own, which looks like the left side of the picture bleeding
+  dots. The view hides neurons with no mirror partner (`viz.symmetric`); they
+  are still simulated.
 * **Nothing here is validated against behaviour.** Shiu et al. validated their
   model against real flies for taste and grooming. This does not.
 

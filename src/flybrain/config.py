@@ -66,6 +66,11 @@ class RuntimeConfig:
     idle_reset_ms: float = 300.0
     #: Whole-brain mean rate (Hz per neuron) that counts as "still firing".
     idle_reset_hz: float = 0.01
+    #: A tonic drive (the ambient-light group behind the explore state) keeps the
+    #: brain firing all the time, so "still firing" is measured against that
+    #: baseline too: the brain is reset only when it is also this many times
+    #: busier than it is when nothing but the tonic drive is on.
+    idle_reset_ratio: float = 4.0
 
 
 @dataclass
@@ -149,9 +154,23 @@ class PersonDetectorConfig:
     min_aspect: float = 0.8  # height / width of a standing person
     score_threshold: float = 0.6
     #: Fractional area growth per second that counts as a full-strength loom.
-    loom_rate_full: float = 0.9
+    loom_rate_full: float = 1.2
     history: int = 200
     var_threshold: float = 32.0
+    #: Frames in a row a blob must be seen before it counts. A flicker of
+    #: background noise does not survive this; a person walking in does.
+    min_frames: int = 3
+    #: How far a blob's centre may jump between frames (fraction of the frame
+    #: width) and still count as the same object. A jump further than this is a
+    #: new object, so its size change is not read as looming.
+    track_radius: float = 0.3
+    #: Time constant of the smoothing applied to the blob's area before the
+    #: growth rate is taken. Raw areas jitter by tens of percent a frame, which
+    #: reads as a violent loom; over this window only real approach survives.
+    area_tau_s: float = 0.25
+    #: Share of the threat signal that is "something is there" rather than
+    #: "something is coming at me". The rest is the looming cue.
+    presence_weight: float = 0.3
 
 
 @dataclass
@@ -185,8 +204,14 @@ class VisionConfig:
     flip_horizontal: bool = True
     #: Downscale before detection; detection does not need full resolution.
     process_width: int = 320
-    #: Exponential smoothing applied to percept channels (0 = none, 0.9 = heavy).
+    #: Exponential smoothing applied to a falling percept channel (0 = none,
+    #: 0.9 = heavy): weight kept on the previous value.
     smoothing: float = 0.6
+    #: Smoothing applied to a *rising* channel. Higher than the falling one on
+    #: purpose: a threat has to last about a fifth of a second before the brain
+    #: sees it at full strength, so a flicker does not throw the robot into
+    #: escape, while the signal still drops promptly once the scene is quiet.
+    rise_smoothing: float = 0.86
     person: PersonDetectorConfig = field(default_factory=PersonDetectorConfig)
     food: FoodDetectorConfig = field(default_factory=FoodDetectorConfig)
 
@@ -246,6 +271,16 @@ class DecoderConfig:
     escape_hold_s: float = 1.0
     turn_gain: float = 1.4
     forward_gain: float = 1.0
+    #: With no threat and no food, wander and look around (EXPLORE) instead of
+    #: standing still (IDLE). A fly does not switch off between stimuli.
+    explore: bool = True
+    #: Walking speed while exploring, 0..1 of full.
+    explore_speed: float = 0.35
+    #: Largest wander turn, 0..1. The heading drifts at random (an
+    #: Ornstein-Uhlenbeck process) and is nudged by the steering neurons.
+    explore_turn: float = 0.55
+    #: How long a wander heading lasts before it drifts somewhere else, seconds.
+    explore_turn_s: float = 1.5
 
 
 @dataclass
@@ -297,6 +332,13 @@ class VizConfig:
     #: Synaptic hops out from the injected populations used to decide which
     #: neurons count as food or threat pathway.
     pathway_hops: int = 2
+    #: Share of a pathway's peak reach a neuron needs to count as on it.
+    pathway_min_share: float = 1e-3
+    #: Draw only the parts of the brain that have a mirror partner on the other
+    #: side. FlyWire's left lamina bulges out below the left optic lobe while the
+    #: right one sits flat against it, which reads as the left side bleeding
+    #: dots; this trims it so both halves match. The neurons are still simulated.
+    symmetric: bool = True
     dot_size: int = 1
     #: Highlighted populations (injection groups / readouts) get a bigger dot.
     highlight_dot_size: int = 3
@@ -309,6 +351,14 @@ class VizConfig:
     max_points: int = 60000
     show_camera: bool = True
     camera_inset_width: int = 260
+    #: Let the window be resized, maximised and made fullscreen (f key); the
+    #: view re-lays itself out to fill it. False = the old fixed-size window.
+    resizable: bool = True
+    #: Start fullscreen.
+    fullscreen: bool = False
+    #: Largest frame actually rendered. A bigger window (4K) gets a frame of the
+    #: same shape scaled down, stretched by the window, to keep the frame rate.
+    max_render_pixels: int = 2_400_000
 
 
 @dataclass
